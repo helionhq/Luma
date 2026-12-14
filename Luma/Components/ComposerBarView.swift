@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UIKit
 
 /// Bottom Liquid Glass AI Logging Composer matching Doop's `Composer` component
 /// across `idle`, `typing`, `recording`, and glowing `working` states.
@@ -7,12 +8,12 @@ struct ComposerBarView: View {
     @Bindable var orchestrator: LumaAIOrchestrator
     let onSubmitText: () -> Void
     let onToggleVoice: () -> Void
-    let onManualAdd: () -> Void
     let onReceiptPicked: (Data) -> Void
 
     @FocusState private var isTextFieldFocused: Bool
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
+    @State private var showCameraPicker = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -60,6 +61,12 @@ struct ComposerBarView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .fullScreenCover(isPresented: $showCameraPicker) {
+            ReceiptCameraPicker { imageData in
+                onReceiptPicked(imageData)
+            }
+            .ignoresSafeArea()
+        }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
             Task {
@@ -91,8 +98,8 @@ struct ComposerBarView: View {
             Color.clear.frame(width: 40, height: 40)
         } else if orchestrator.isRecording {
             Button {
-                LumaHaptics.buttonTap()
                 orchestrator.cancelActiveWork()
+                LumaHaptics.buttonTap()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .semibold))
@@ -104,17 +111,21 @@ struct ComposerBarView: View {
             .accessibilityLabel("Cancel recording")
         } else {
             Menu {
-                Button {
-                    LumaHaptics.buttonTap()
-                    showPhotoPicker = true
-                } label: {
-                    Label("Scan Receipt or Screenshot", systemImage: "doc.viewfinder")
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button {
+                        LumaHaptics.buttonTap()
+                        isTextFieldFocused = false
+                        showCameraPicker = true
+                    } label: {
+                        Label("Camera", systemImage: "camera")
+                    }
                 }
                 Button {
                     LumaHaptics.buttonTap()
-                    onManualAdd()
+                    isTextFieldFocused = false
+                    showPhotoPicker = true
                 } label: {
-                    Label("Manual Entry", systemImage: "square.and.pencil")
+                    Label("Photo Library", systemImage: "photo.on.rectangle")
                 }
             } label: {
                 Image(systemName: "plus")
@@ -123,7 +134,7 @@ struct ComposerBarView: View {
                     .frame(width: 40, height: 40)
                     .contentShape(Circle())
             }
-            .accessibilityLabel("Attach receipt or manual entry")
+            .accessibilityLabel("Capture or pick a receipt photo")
         }
     }
 
@@ -188,8 +199,8 @@ struct ComposerBarView: View {
             Color.clear.frame(width: 40, height: 40)
         } else if orchestrator.isRecording {
             Button {
-                LumaHaptics.recordingStop()
                 onToggleVoice()
+                LumaHaptics.recordingStop()
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .bold))
@@ -342,5 +353,50 @@ private struct LiveAudioBars: View {
             }
         }
         .frame(height: 22)
+    }
+}
+
+/// Native iOS camera capture sheet for photographing physical receipts.
+private struct ReceiptCameraPicker: UIViewControllerRepresentable {
+    let onCapture: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCapture: onCapture, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.cameraCaptureMode = .photo
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onCapture: (Data) -> Void
+        let dismiss: DismissAction
+
+        init(onCapture: @escaping (Data) -> Void, dismiss: DismissAction) {
+            self.onCapture = onCapture
+            self.dismiss = dismiss
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let image = info[.originalImage] as? UIImage,
+               let data = image.jpegData(compressionQuality: 0.85) {
+                onCapture(data)
+            }
+            dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            dismiss()
+        }
     }
 }

@@ -19,6 +19,8 @@ permissions:
 jobs:
   build-ipa:
     runs-on: macos-26-intel
+    outputs:
+      release_tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,7 +69,6 @@ jobs:
           ls -lh Luma.ipa
 
       - name: Determine release tag
-        if: github.event_name != 'pull_request'
         id: meta
         run: |
           if [ -n "${{ inputs.release_tag }}" ]; then
@@ -79,30 +80,10 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Create or update GitHub Release with Luma.ipa
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Luma.ipa --clobber
-          else
-            gh release create "$TAG" Luma.ipa \
-              --title "Luma ${TAG}" \
-              --target "${GITHUB_SHA}" \
-              --notes "Unsigned iOS 26+ build ready for Sideloadly.
-
-          ### Install on iPhone (Windows + Sideloadly)
-          1. Download **Luma.ipa** below.
-          2. Drag **Luma.ipa** into Sideloadly, connect your iPhone, and click **Start**.
-          3. On your iPhone, open **Luma -> Accounts (wallet icon) -> Settings (gear icon)** to paste your API keys into Keychain."
-          fi
-
       - name: Upload Luma.ipa workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Luma-${{ steps.meta.outputs.tag || format('pr-{0}', github.run_number) }}
+          name: Luma-IPA
           path: Luma.ipa
           retention-days: 30
 
@@ -127,4 +108,34 @@ jobs:
               -scheme Luma \
               -destination "platform=iOS Simulator,id=$SIM_ID" \
               CODE_SIGNING_ALLOWED=NO
+          fi
+
+  release:
+    if: github.event_name != 'pull_request'
+    needs: [build-ipa, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built Luma.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Luma-IPA
+
+      - name: Create or update GitHub Release with Luma.ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-ipa.outputs.release_tag }}
+        run: |
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Luma.ipa --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TAG" Luma.ipa \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Luma ${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --notes "Unsigned iOS 26+ build ready for Sideloadly.
+
+          ### Install on iPhone (Windows + Sideloadly)
+          1. Download **Luma.ipa** below.
+          2. Drag **Luma.ipa** into Sideloadly, connect your iPhone, and click **Start**.
+          3. On your iPhone, open **Luma -> Accounts (wallet icon) -> Settings (gear icon)** to paste your API keys into Keychain."
           fi

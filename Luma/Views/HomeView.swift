@@ -214,13 +214,13 @@ struct HomeView: View {
     private var emptyTransactionsCard: some View {
         VStack(spacing: 4) {
             Text("No transactions yet")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 15, weight: .semibold))
                 .tracking(-0.2)
-                .foregroundStyle(LumaColor.ink2)
+                .foregroundStyle(LumaColor.ink)
             Text("Log one below or tap + to add manually.")
                 .font(.system(size: 13))
                 .tracking(-0.1)
-                .foregroundStyle(LumaColor.ink3)
+                .foregroundStyle(LumaColor.ink2)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
@@ -235,6 +235,9 @@ struct HomeView: View {
             if let error = orchestrator.errorBanner {
                 errorToast(message: error)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let toast = orchestrator.statusToast {
+                statusConfirmationToast(message: toast)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             ComposerBarView(
@@ -244,9 +247,6 @@ struct HomeView: View {
                 },
                 onToggleVoice: {
                     orchestrator.toggleVoiceRecording(accounts: accounts, in: modelContext)
-                },
-                onManualAdd: {
-                    showAddTransactionSheet = true
                 },
                 onReceiptPicked: { data in
                     orchestrator.submitReceiptImageData(data, accounts: accounts, in: modelContext)
@@ -267,6 +267,31 @@ struct HomeView: View {
             .allowsHitTesting(false)
         }
         .animation(LumaMotion.snappy, value: orchestrator.errorBanner)
+        .animation(LumaMotion.snappy, value: orchestrator.statusToast)
+    }
+
+    private func statusConfirmationToast(message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkle")
+                .foregroundStyle(LumaColor.ink2)
+            Text(message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(LumaColor.ink)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                orchestrator.dismissStatusToast()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LumaColor.ink2)
+                    .padding(4)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: LumaRadius.md, style: .continuous))
+        .padding(.horizontal, 20)
     }
 
     private func errorToast(message: String) -> some View {

@@ -22,6 +22,8 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Luma uses your camera to take photos of receipts so AI can log transactions automatically.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Luma uses your microphone to transcribe voice transaction notes via AssemblyAI.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

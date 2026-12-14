@@ -131,8 +131,8 @@ struct SettingsSheet: View {
                         Button {
                             LumaHaptics.selection()
                             keyStore.nebiusModelID = preset.id
-                            if preset.id == "MiniMaxAI/MiniMax-M3" {
-                                keyStore.reasoningEffort = "none"
+                            if preset.id.hasPrefix("zai-org/GLM") && keyStore.reasoningEffort == "none" {
+                                keyStore.reasoningEffort = "high"
                             }
                         } label: {
                             if keyStore.nebiusModelID == preset.id {
@@ -140,6 +140,14 @@ struct SettingsSheet: View {
                             } else {
                                 Text(preset.label)
                             }
+                        }
+                    }
+                    if !APIKeyStore.recommendedModels.contains(where: { $0.id == keyStore.nebiusModelID }) {
+                        Divider()
+                        Button {
+                            LumaHaptics.selection()
+                        } label: {
+                            Label(keyStore.nebiusModelID, systemImage: "checkmark")
                         }
                     }
                 } label: {
@@ -368,9 +376,10 @@ struct SettingsSheet: View {
         testStatus = .testing
         let key = keyStore.value(for: .nebius)
         let model = keyStore.nebiusModelID
+        let effort = keyStore.reasoningEffort
         Task {
             do {
-                try await NebiusLLMService().testConnection(apiKey: key, model: model)
+                try await NebiusLLMService().testConnection(apiKey: key, model: model, reasoningEffort: effort)
                 LumaHaptics.success()
                 testStatus = .success
             } catch {

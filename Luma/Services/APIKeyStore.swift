@@ -43,7 +43,7 @@ final class APIKeyStore {
 
         var subtitle: String {
             switch self {
-            case .nebius: "Fast AI transaction parsing"
+            case .nebius: "GLM 5.3 Flash (Vision + Reasoning + Tools)"
             case .assemblyAI: "Voice-to-text transcription"
             case .firecrawl: "Primary web logo & brand extraction"
             case .exa: "Brand search & favicon discovery"
@@ -52,9 +52,13 @@ final class APIKeyStore {
         }
     }
 
+    static let defaultModelID = "zai-org/GLM-5.3-Flash"
+    static let defaultReasoningEffort = "high"
+
     static let recommendedModels: [(id: String, label: String)] = [
-        ("MiniMaxAI/MiniMax-M3", "MiniMax M3 (Fastest)"),
-        ("zai-org/GLM-5.3-Flash", "GLM 5.3 Flash"),
+        ("zai-org/GLM-5.3-Flash", "GLM 5.3 Flash (Vision + Reasoning)"),
+        ("zai-org/GLM-5.4", "GLM 5.4 (Flagship)"),
+        ("zai-org/GLM-5.3", "GLM 5.3"),
         ("deepseek-ai/DeepSeek-V4.1-Flash-1017-fast", "DeepSeek V4.1 Flash")
     ]
 
@@ -73,8 +77,14 @@ final class APIKeyStore {
     }
 
     private init() {
-        self.nebiusModelID = UserDefaults.standard.string(forKey: "luma.nebius.model.v2") ?? "MiniMaxAI/MiniMax-M3"
-        self.reasoningEffort = UserDefaults.standard.string(forKey: "luma.nebius.reasoning.v2") ?? "none"
+        let defaults = UserDefaults.standard
+        let savedModel = defaults.string(forKey: "luma.nebius.model.v2")
+            ?? defaults.string(forKey: "luma.nebius.model")
+        let savedReasoning = defaults.string(forKey: "luma.nebius.reasoning.v2")
+            ?? defaults.string(forKey: "luma.nebius.reasoning")
+
+        self.nebiusModelID = (savedModel?.isEmpty == false) ? savedModel! : Self.defaultModelID
+        self.reasoningEffort = (savedReasoning?.isEmpty == false) ? savedReasoning! : Self.defaultReasoningEffort
         reloadFromStorage()
     }
 
