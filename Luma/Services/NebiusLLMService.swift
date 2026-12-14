@@ -65,8 +65,8 @@ nonisolated struct NebiusLLMService: Sendable {
         accounts: [AccountContextItem],
         referenceDate: Date = .now,
         apiKey: String,
-        model: String = "zai-org/GLM-5.3-Flash",
-        reasoningEffort: String = "high"
+        model: String = "MiniMaxAI/MiniMax-M3",
+        reasoningEffort: String = "none"
     ) async throws -> LumaParseResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw NebiusLLMError.missingAPIKey }
@@ -75,7 +75,7 @@ nonisolated struct NebiusLLMService: Sendable {
         request.httpMethod = "POST"
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 60
+        request.timeoutInterval = 45
 
         let systemPrompt = Self.buildSystemPrompt(accounts: accounts, referenceDate: referenceDate)
 
@@ -89,10 +89,15 @@ nonisolated struct NebiusLLMService: Sendable {
         struct ChatRequest: Encodable {
             let model: String
             let messages: [Message]
-            let reasoning_effort: String
+            let reasoning_effort: String?
             let temperature: Double
             let response_format: ResponseFormat
         }
+
+        let normalizedEffort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effortParam: String? = (normalizedEffort.isEmpty || normalizedEffort == "none" || normalizedEffort == "off")
+            ? nil
+            : normalizedEffort
 
         let payload = ChatRequest(
             model: model,
@@ -100,7 +105,7 @@ nonisolated struct NebiusLLMService: Sendable {
                 Message(role: "system", content: systemPrompt),
                 Message(role: "user", content: userInput)
             ],
-            reasoning_effort: reasoningEffort,
+            reasoning_effort: effortParam,
             temperature: 0.1,
             response_format: ResponseFormat(type: "json_object")
         )
@@ -133,7 +138,7 @@ nonisolated struct NebiusLLMService: Sendable {
     }
 
     /// Lightweight connectivity check for Settings -> Test Connection.
-    func testConnection(apiKey: String, model: String = "zai-org/GLM-5.3-Flash") async throws {
+    func testConnection(apiKey: String, model: String = "MiniMaxAI/MiniMax-M3") async throws {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw NebiusLLMError.missingAPIKey }
 
@@ -145,7 +150,6 @@ nonisolated struct NebiusLLMService: Sendable {
 
         let body: [String: Any] = [
             "model": model,
-            "reasoning_effort": "low",
             "max_tokens": 16,
             "messages": [
                 ["role": "user", "content": "Reply with OK"]
@@ -186,7 +190,7 @@ nonisolated struct NebiusLLMService: Sendable {
         User's accounts:
         \(accountsText)
 
-        Parse the user's message (typed note, voice transcript, or OCR receipt text — may contain English, Roman Urdu, PKR shorthand like "1.85k", "2 hazaar", "2.85 lakh") into strict JSON with this exact schema:
+        Parse the user's message (typed note, voice transcript, or OCR receipt text; may contain English, Roman Urdu, PKR shorthand like "1.85k", "2 hazaar", "2.85 lakh") into strict JSON with this exact schema:
         {
           "status_summary": "Short present-participle status like 'Logging Rs 1,850 at KFC…'",
           "transactions": [

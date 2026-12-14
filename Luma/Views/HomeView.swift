@@ -14,7 +14,6 @@ struct HomeView: View {
     @State private var showAccountsSheet = false
     @State private var showAddTransactionSheet = false
     @State private var showSettingsSheet = false
-    @State private var loggedSuccessCounter = 0
 
     private var totalBalance: Int {
         LedgerCalculator.totalBalance(accountBalances: accounts.map(\.balance))
@@ -90,10 +89,14 @@ struct HomeView: View {
         }
         .onChange(of: orchestrator.newlyLoggedTransactionIDs) { _, ids in
             if !ids.isEmpty {
-                loggedSuccessCounter += 1
+                LumaHaptics.success()
             }
         }
-        .sensoryFeedback(.success, trigger: loggedSuccessCounter)
+        .onChange(of: orchestrator.errorBanner) { _, banner in
+            if banner != nil {
+                LumaHaptics.error()
+            }
+        }
         .onAppear {
             LedgerOperations.ensureDefaultAccountExists(in: modelContext)
         }
@@ -209,22 +212,18 @@ struct HomeView: View {
     }
 
     private var emptyTransactionsCard: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(LumaColor.ink2)
+        VStack(spacing: 4) {
             Text("No transactions yet")
-                .font(.system(size: 16, weight: .semibold))
-                .tracking(-0.3)
-                .foregroundStyle(LumaColor.ink)
-            Text("Type or speak below — like “1850 at KFC” — or tap + to add one manually.")
-                .font(.system(size: 14))
+                .font(.system(size: 15, weight: .medium))
+                .tracking(-0.2)
                 .foregroundStyle(LumaColor.ink2)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
+            Text("Log one below or tap + to add manually.")
+                .font(.system(size: 13))
+                .tracking(-0.1)
+                .foregroundStyle(LumaColor.ink3)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
+        .padding(.vertical, 32)
         .padding(.horizontal, 20)
         .background(LumaColor.surface, in: RoundedRectangle(cornerRadius: LumaRadius.lg, style: .continuous))
     }
@@ -295,6 +294,6 @@ struct HomeView: View {
     }
 }
 
-private enum HomeRoute: Hashable {
+private nonisolated enum HomeRoute: Hashable {
     case allTransactions
 }

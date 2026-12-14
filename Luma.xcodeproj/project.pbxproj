@@ -11,6 +11,7 @@
 		B00000010000000000000002 /* LumaTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000002 /* LumaTheme.swift */; };
 		B00000010000000000000003 /* LumaMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000003 /* LumaMotion.swift */; };
 		B00000010000000000000004 /* PKRFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000004 /* PKRFormatter.swift */; };
+		B00000010000000000000022 /* LumaHaptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000022 /* LumaHaptics.swift */; };
 		B00000010000000000000005 /* DomainTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000005 /* DomainTypes.swift */; };
 		B00000010000000000000006 /* LedgerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000006 /* LedgerModels.swift */; };
 		B00000010000000000000007 /* LedgerCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000010000000000000007 /* LedgerCalculator.swift */; };
@@ -55,6 +56,7 @@
 		F00000010000000000000002 /* LumaTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumaTheme.swift; sourceTree = "<group>"; };
 		F00000010000000000000003 /* LumaMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumaMotion.swift; sourceTree = "<group>"; };
 		F00000010000000000000004 /* PKRFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PKRFormatter.swift; sourceTree = "<group>"; };
+		F00000010000000000000022 /* LumaHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LumaHaptics.swift; sourceTree = "<group>"; };
 		F00000010000000000000005 /* DomainTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainTypes.swift; sourceTree = "<group>"; };
 		F00000010000000000000006 /* LedgerModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerModels.swift; sourceTree = "<group>"; };
 		F00000010000000000000007 /* LedgerCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LedgerCalculator.swift; sourceTree = "<group>"; };
@@ -143,6 +145,7 @@
 			children = (
 				F00000010000000000000002 /* LumaTheme.swift */,
 				F00000010000000000000003 /* LumaMotion.swift */,
+				F00000010000000000000022 /* LumaHaptics.swift */,
 				F00000010000000000000004 /* PKRFormatter.swift */,
 			);
 			path = DesignSystem;
@@ -325,6 +328,7 @@
 				B00000010000000000000001 /* LumaApp.swift in Sources */,
 				B00000010000000000000002 /* LumaTheme.swift in Sources */,
 				B00000010000000000000003 /* LumaMotion.swift in Sources */,
+				B00000010000000000000022 /* LumaHaptics.swift in Sources */,
 				B00000010000000000000004 /* PKRFormatter.swift in Sources */,
 				B00000010000000000000005 /* DomainTypes.swift in Sources */,
 				B00000010000000000000006 /* LedgerModels.swift in Sources */,

@@ -2,12 +2,12 @@ import SwiftUI
 
 /// Floating circular Liquid Glass icon button (nav bars, sheet close, primary ink confirm).
 struct LumaGlassIconButton: View {
-    enum Tone {
+    nonisolated enum Tone {
         case glass
         case ink
     }
 
-    enum Size {
+    nonisolated enum Size {
         case md
         case sm
 
@@ -35,6 +35,7 @@ struct LumaGlassIconButton: View {
 
     var body: some View {
         Button {
+            LumaHaptics.buttonTap()
             action()
         } label: {
             Image(systemName: systemImage)
@@ -75,7 +76,10 @@ struct LumaToolbarGroup: View {
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                Button(action: onAccountsTap) {
+                Button {
+                    LumaHaptics.buttonTap()
+                    onAccountsTap()
+                } label: {
                     Image(systemName: "wallet.bifold")
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(LumaColor.ink)
@@ -85,7 +89,10 @@ struct LumaToolbarGroup: View {
                 .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel("Accounts")
 
-                Button(action: onAddTap) {
+                Button {
+                    LumaHaptics.buttonTap()
+                    onAddTap()
+                } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(LumaColor.ink)
@@ -124,7 +131,7 @@ struct LumaGlassPillLabel: View {
 
 /// Full-width or auto capsule button matching Doop's `Button` component.
 struct LumaCapsuleButton: View {
-    enum Tone {
+    nonisolated enum Tone {
         case primary
         case secondary
         case danger
@@ -138,7 +145,14 @@ struct LumaCapsuleButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if tone == .danger {
+                LumaHaptics.warning()
+            } else {
+                LumaHaptics.buttonTap()
+            }
+            action()
+        } label: {
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
                 .tracking(-0.2)

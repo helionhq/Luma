@@ -19,12 +19,11 @@ struct AddTransactionSheet: View {
     @State private var date: Date = .now
     @State private var note: String = ""
     @State private var showDatePicker = false
-    @State private var caretVisible = true
     @State private var saveError: String?
 
     @FocusState private var focusedField: Field?
 
-    private enum Field {
+    private nonisolated enum Field: Hashable {
         case title
         case note
     }
@@ -122,13 +121,6 @@ struct AddTransactionSheet: View {
             .presentationCornerRadius(38)
             .presentationDragIndicator(.hidden)
         }
-        .task {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(550))
-                caretVisible.toggle()
-            }
-        }
         .onAppear {
             if selectedAccountID == nil {
                 selectedAccountID = (accounts.first(where: \.isDefault) ?? accounts.first)?.id
@@ -162,15 +154,11 @@ struct AddTransactionSheet: View {
                     .tracking(-2.2)
                     .monospacedDigit()
                     .foregroundStyle(numericAmount == 0 ? LumaColor.ink3 : (kind == .income ? LumaColor.income : LumaColor.ink))
-                    .contentTransition(.numericText())
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
 
                 if focusedField == nil {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(LumaColor.income)
-                        .frame(width: 3, height: 50)
-                        .opacity(reduceMotion || caretVisible ? 1 : 0)
+                    BlinkingCaretView(reduceMotion: reduceMotion)
                 }
             }
         }
@@ -340,9 +328,12 @@ struct AddTransactionSheet: View {
                 loggedWithLuma: false
             )
         } catch {
+            LumaHaptics.error()
             saveError = error.localizedDescription
             return
         }
+
+        LumaHaptics.success()
 
         // Opportunistically fetch & cache brand logo in background when user typed a specific merchant name
         if kind != .transfer && !trimmedTitle.isEmpty {
@@ -370,5 +361,20 @@ struct AddTransactionSheet: View {
         }
 
         dismiss()
+    }
+}
+
+/// Self-contained blinking green amount caret so blinking never re-renders the keypad or form.
+private struct BlinkingCaretView: View {
+    let reduceMotion: Bool
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.55)) { context in
+            let tick = Int(context.date.timeIntervalSinceReferenceDate / 0.55)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(LumaColor.income)
+                .frame(width: 3, height: 50)
+                .opacity(reduceMotion || tick.isMultiple(of: 2) ? 1 : 0)
+        }
     }
 }

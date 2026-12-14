@@ -4,7 +4,7 @@ import SwiftData
 import os
 
 /// Mutually exclusive state machine for the floating bottom AI Composer.
-enum ComposerPhase: Equatable {
+nonisolated enum ComposerPhase: Equatable, Sendable {
     case idle
     case typing
     case recording

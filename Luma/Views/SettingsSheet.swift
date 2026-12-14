@@ -22,11 +22,23 @@ struct SettingsSheet: View {
     @State private var showSampleConfirmation = false
     @State private var persistenceError: String?
 
-    private enum TestStatus: Equatable {
+    private nonisolated enum TestStatus: Equatable {
         case idle
         case testing
         case success
         case failure(String)
+    }
+
+    private var selectedModelLabel: String {
+        APIKeyStore.recommendedModels.first(where: { $0.id == keyStore.nebiusModelID })?.label
+            ?? keyStore.nebiusModelID
+    }
+
+    private var reasoningEffortLabel: String {
+        switch keyStore.reasoningEffort.lowercased() {
+        case "none", "off", "": "Off (Fastest)"
+        default: keyStore.reasoningEffort.capitalized
+        }
     }
 
     var body: some View {
@@ -99,7 +111,7 @@ struct SettingsSheet: View {
     // MARK: - Sections
 
     private var introBanner: some View {
-        Text("Keys are saved locally in your iPhone’s Keychain — no user account needed. You can also paste a JSON snippet or pre-fill them via Secrets.xcconfig before building your IPA.")
+        Text("Keys are stored locally in your iPhone’s Keychain with no user account needed. You can also paste a JSON snippet or pre-fill them via Secrets.xcconfig before building your IPA.")
             .font(.system(size: 13))
             .lineSpacing(3)
             .foregroundStyle(LumaColor.ink2)
@@ -114,31 +126,50 @@ struct SettingsSheet: View {
                 keyRow(for: .nebius, showDivider: true)
                 keyRow(for: .assemblyAI, showDivider: true)
 
-                LumaListRow(label: "LLM Model", showChevron: false, showDivider: true) {
-                    TextField("zai-org/GLM-5.3-Flash", text: $keyStore.nebiusModelID)
-                        .font(.system(size: 14, design: .monospaced))
-                        .multilineTextAlignment(.trailing)
-                        .foregroundStyle(LumaColor.ink2)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                Menu {
+                    ForEach(APIKeyStore.recommendedModels, id: \.id) { preset in
+                        Button {
+                            LumaHaptics.selection()
+                            keyStore.nebiusModelID = preset.id
+                            if preset.id == "MiniMaxAI/MiniMax-M3" {
+                                keyStore.reasoningEffort = "none"
+                            }
+                        } label: {
+                            if keyStore.nebiusModelID == preset.id {
+                                Label(preset.label, systemImage: "checkmark")
+                            } else {
+                                Text(preset.label)
+                            }
+                        }
+                    }
+                } label: {
+                    LumaListRow(
+                        label: "LLM Model",
+                        value: selectedModelLabel,
+                        showChevron: true,
+                        showDivider: true
+                    )
                 }
+                .buttonStyle(LumaRowButtonStyle())
 
                 Menu {
-                    ForEach(["high", "medium", "low"], id: \.self) { level in
+                    ForEach(["none", "low", "medium", "high"], id: \.self) { level in
                         Button {
+                            LumaHaptics.selection()
                             keyStore.reasoningEffort = level
                         } label: {
+                            let label = level == "none" ? "Off (Fastest)" : level.capitalized
                             if keyStore.reasoningEffort == level {
-                                Label(level.capitalized, systemImage: "checkmark")
+                                Label(label, systemImage: "checkmark")
                             } else {
-                                Text(level.capitalized)
+                                Text(label)
                             }
                         }
                     }
                 } label: {
                     LumaListRow(
                         label: "Reasoning Effort",
-                        value: keyStore.reasoningEffort.capitalized,
+                        value: reasoningEffortLabel,
                         showChevron: true,
                         showDivider: false
                     )
@@ -176,7 +207,7 @@ struct SettingsSheet: View {
 
             VStack(spacing: 10) {
                 LumaCapsuleButton(
-                    title: testStatus == .testing ? "Testing Nebius GLM 5.3 Flash…" : "Test Nebius Connection",
+                    title: testStatus == .testing ? "Testing \(selectedModelLabel)…" : "Test Nebius Connection",
                     tone: .primary,
                     isDisabled: !keyStore.hasLLMKey || testStatus == .testing
                 ) {
@@ -340,8 +371,10 @@ struct SettingsSheet: View {
         Task {
             do {
                 try await NebiusLLMService().testConnection(apiKey: key, model: model)
+                LumaHaptics.success()
                 testStatus = .success
             } catch {
+                LumaHaptics.error()
                 testStatus = .failure(error.localizedDescription)
             }
         }
@@ -349,13 +382,16 @@ struct SettingsSheet: View {
 
     private func pasteJSONFromClipboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            LumaHaptics.warning()
             importFeedback = "Clipboard is empty. Copy a JSON object like {\"nebius\":\"...\",\"assemblyai\":\"...\"} first."
             return
         }
         let count = keyStore.importFromJSON(text)
         if count > 0 {
+            LumaHaptics.success()
             importFeedback = "Imported \(count) API \(count == 1 ? "key" : "keys") into Keychain."
         } else {
+            LumaHaptics.error()
             importFeedback = "Couldn't read keys from clipboard. Use JSON keys: nebius, assemblyai, firecrawl, exa, contextdev."
         }
     }
