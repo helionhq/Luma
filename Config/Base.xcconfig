@@ -1,0 +1,10 @@
+// Base build settings for Luma.
+// Optionally includes Config/Secrets.xcconfig (gitignored) if present.
+
+LUMA_NEBIUS_API_KEY =
+LUMA_ASSEMBLYAI_API_KEY =
+LUMA_FIRECRAWL_API_KEY =
+LUMA_EXA_API_KEY =
+LUMA_CONTEXTDEV_API_KEY =
+
+#include? "Secrets.xcconfig"

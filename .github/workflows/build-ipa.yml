@@ -1,0 +1,119 @@
+name: Build & Release Luma IPA
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (defaults to v1.0.<run_number>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | head -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Create Secrets.xcconfig from optional GitHub Secrets
+        env:
+          LUMA_NEBIUS_API_KEY: ${{ secrets.LUMA_NEBIUS_API_KEY }}
+          LUMA_ASSEMBLYAI_API_KEY: ${{ secrets.LUMA_ASSEMBLYAI_API_KEY }}
+          LUMA_FIRECRAWL_API_KEY: ${{ secrets.LUMA_FIRECRAWL_API_KEY }}
+          LUMA_EXA_API_KEY: ${{ secrets.LUMA_EXA_API_KEY }}
+          LUMA_CONTEXTDEV_API_KEY: ${{ secrets.LUMA_CONTEXTDEV_API_KEY }}
+        run: |
+          cat > Config/Secrets.xcconfig <<EOF
+          LUMA_NEBIUS_API_KEY = ${LUMA_NEBIUS_API_KEY}
+          LUMA_ASSEMBLYAI_API_KEY = ${LUMA_ASSEMBLYAI_API_KEY}
+          LUMA_FIRECRAWL_API_KEY = ${LUMA_FIRECRAWL_API_KEY}
+          LUMA_EXA_API_KEY = ${LUMA_EXA_API_KEY}
+          LUMA_CONTEXTDEV_API_KEY = ${LUMA_CONTEXTDEV_API_KEY}
+          EOF
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Run Swift Testing suite on iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
+          if [ -n "$SIM_ID" ]; then
+            xcodebuild test \
+              -project Luma.xcodeproj \
+              -scheme Luma \
+              -destination "platform=iOS Simulator,id=$SIM_ID" \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+
+      - name: Build unsigned Luma.app for iOS Device
+        run: |
+          xcodebuild build \
+            -project Luma.xcodeproj \
+            -scheme Luma \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned Luma.ipa for Sideloadly
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/Luma.app dist/Payload/Luma.app
+          (cd dist && zip -qry ../Luma.ipa Payload)
+          ls -lh Luma.ipa
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release with Luma.ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Luma.ipa --clobber
+          else
+            gh release create "$TAG" Luma.ipa \
+              --title "Luma ${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --notes "Unsigned iOS 26+ build ready for Sideloadly.
+
+          ### Install on iPhone (Windows + Sideloadly)
+          1. Download **Luma.ipa** below.
+          2. Drag **Luma.ipa** into Sideloadly, connect your iPhone, and click **Start**.
+          3. On your iPhone, open **Luma → Accounts (wallet icon) → Settings (gear icon)** to paste your API keys into Keychain."
+          fi
+
+      - name: Upload Luma.ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luma-${{ steps.meta.outputs.tag }}
+          path: Luma.ipa
+          retention-days: 30
