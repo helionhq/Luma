@@ -40,6 +40,7 @@ final class AudioRecorderService {
 
     func startRecording() async throws {
         let granted = await AVAudioApplication.requestRecordPermission()
+        try Task.checkCancellation()
         guard granted else {
             throw AudioRecorderError.permissionDenied
         }
@@ -51,6 +52,7 @@ final class AudioRecorderService {
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
+            deactivateAudioSession()
             throw AudioRecorderError.sessionFailed(error.localizedDescription)
         }
 
@@ -65,6 +67,7 @@ final class AudioRecorderService {
         ]
 
         do {
+            try Task.checkCancellation()
             let rec = try AVAudioRecorder(url: fileURL, settings: settings)
             rec.isMeteringEnabled = true
             guard rec.record() else {
@@ -77,9 +80,17 @@ final class AudioRecorderService {
             self.normalizedPower = 0
             self.isRecording = true
             startMeteringLoop()
+        } catch let err as CancellationError {
+            try? FileManager.default.removeItem(at: fileURL)
+            deactivateAudioSession()
+            throw err
         } catch let err as AudioRecorderError {
+            try? FileManager.default.removeItem(at: fileURL)
+            deactivateAudioSession()
             throw err
         } catch {
+            try? FileManager.default.removeItem(at: fileURL)
+            deactivateAudioSession()
             throw AudioRecorderError.recordingFailed(error.localizedDescription)
         }
     }

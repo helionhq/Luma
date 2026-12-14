@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 /// Configuration snapshot passed into `LogoDiscoveryService` so the actor stays decoupled from UI state.
@@ -125,6 +126,73 @@ actor LogoDiscoveryService {
 
         let result = await task.value
         inFlight.removeValue(forKey: slug)
+        return result
+    }
+
+    /// Waits at most `timeoutSeconds` for logo discovery, returning `nil` immediately when the deadline
+    /// expires or the caller is cancelled—without blocking on or cancelling the shared background lookup.
+    nonisolated func resolveLogoWithinDeadline(
+        for name: String,
+        domainHint: String? = nil,
+        credentials: LogoSearchCredentials,
+        timeoutSeconds: Double
+    ) async -> CachedLogo? {
+        guard !Task.isCancelled else { return nil }
+
+        struct WaitState {
+            var continuation: CheckedContinuation<CachedLogo?, Never>?
+            var completed = false
+            var value: CachedLogo?
+        }
+
+        let state = Mutex(WaitState())
+
+        let finish: @Sendable (CachedLogo?) -> Void = { value in
+            let continuationToResume = state.withLock { s -> CheckedContinuation<CachedLogo?, Never>? in
+                guard !s.completed else { return nil }
+                s.completed = true
+                s.value = value
+                let cont = s.continuation
+                s.continuation = nil
+                return cont
+            }
+            continuationToResume?.resume(returning: value)
+        }
+
+        let timerTask = Task {
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            finish(nil)
+        }
+
+        let lookupTask = Task {
+            let logo = await self.resolveLogo(
+                for: name,
+                domainHint: domainHint,
+                credentials: credentials
+            )
+            finish(logo)
+        }
+
+        let result = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<CachedLogo?, Never>) in
+                let earlyValue: (Bool, CachedLogo?) = state.withLock { s in
+                    if s.completed {
+                        return (true, s.value)
+                    }
+                    s.continuation = continuation
+                    return (false, nil)
+                }
+                if earlyValue.0 {
+                    continuation.resume(returning: earlyValue.1)
+                }
+            }
+        } onCancel: {
+            timerTask.cancel()
+            finish(nil)
+        }
+
+        timerTask.cancel()
+        _ = lookupTask // Shared discovery inside `resolveLogo` keeps running to populate cache
         return result
     }
 

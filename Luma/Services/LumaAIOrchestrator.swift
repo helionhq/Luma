@@ -12,8 +12,8 @@ enum ComposerPhase: Equatable {
 }
 
 /// Coordinates voice dictation (AssemblyAI), receipt OCR (Vision), transaction parsing
-/// (Nebius Token Factory GLM 5.3 Flash on high reasoning), SwiftData insertion, and
-/// on-device-cached logo discovery.
+/// (Nebius Token Factory GLM 5.3 Flash on high reasoning), atomic SwiftData commits, and
+/// non-blocking on-device-cached logo discovery.
 @Observable
 final class LumaAIOrchestrator {
     private static let logger = Logger(subsystem: "com.luma.finance", category: "AIOrchestrator")
@@ -30,6 +30,9 @@ final class LumaAIOrchestrator {
     private let nebius = NebiusLLMService()
     private let receiptOCR = ReceiptOCRService()
 
+    /// Monotonic ownership identity for the currently active operation.
+    /// Cancelled or superseded tasks can never overwrite phase, errors, or commit stale transactions.
+    private var activeOperationID: UUID?
     private var activeTask: Task<Void, Never>?
     private var highlightClearTask: Task<Void, Never>?
 
@@ -83,9 +86,7 @@ final class LumaAIOrchestrator {
             return
         }
 
-        cancelActiveWork()
-        errorBanner = nil
-        phase = .working(status: "Reading receipt…")
+        let opID = beginNewOperation(initialPhase: .working(status: "Reading receipt…"))
 
         let accountSnapshots = accounts.map {
             AccountContextItem(name: $0.name, kind: $0.kind.label, isDefault: $0.isDefault)
@@ -99,6 +100,7 @@ final class LumaAIOrchestrator {
             do {
                 let extractedText = try await receiptOCR.extractText(from: imageData)
                 try Task.checkCancellation()
+                guard owns(opID) else { return }
 
                 phase = .working(status: "Logging receipt with Luma…")
                 let result = try await nebius.parseTransactions(
@@ -109,19 +111,22 @@ final class LumaAIOrchestrator {
                     reasoningEffort: effort
                 )
                 try Task.checkCancellation()
+                guard owns(opID) else { return }
+
                 await commitParsedResult(
                     result,
+                    operationID: opID,
                     originalPrompt: "Receipt scan",
-                    accounts: accounts,
                     in: context,
                     logoCredentials: logoCreds
                 )
             } catch is CancellationError {
-                phase = .idle
+                finishIdleIfOwned(opID)
             } catch {
+                guard owns(opID) else { return }
                 Self.logger.error("Receipt logging failed: \(error.localizedDescription, privacy: .public)")
                 errorBanner = error.localizedDescription
-                phase = .idle
+                finishIdleIfOwned(opID)
             }
         }
     }
@@ -149,16 +154,23 @@ final class LumaAIOrchestrator {
             return
         }
 
-        cancelActiveWork()
-        errorBanner = nil
+        let opID = beginNewOperation(initialPhase: .idle)
 
         activeTask = Task {
             do {
                 try await recorder.startRecording()
+                guard owns(opID), !Task.isCancelled else {
+                    recorder.stopAndDiscard()
+                    return
+                }
                 phase = .recording
+            } catch is CancellationError {
+                recorder.stopAndDiscard()
+                finishIdleIfOwned(opID)
             } catch {
+                guard owns(opID) else { return }
                 errorBanner = error.localizedDescription
-                phase = .idle
+                finishIdleIfOwned(opID)
             }
         }
     }
@@ -174,10 +186,11 @@ final class LumaAIOrchestrator {
         } catch {
             errorBanner = error.localizedDescription
             phase = .idle
+            activeOperationID = nil
             return
         }
 
-        phase = .working(status: "Transcribing voice note…")
+        let opID = beginNewOperation(initialPhase: .working(status: "Transcribing voice note…"))
 
         let sttKey = keyStore.value(for: .assemblyAI)
         let llmKey = keyStore.value(for: .nebius)
@@ -192,6 +205,7 @@ final class LumaAIOrchestrator {
             do {
                 let transcript = try await assemblyAI.transcribe(audioFileURL: audioURL, apiKey: sttKey)
                 try Task.checkCancellation()
+                guard owns(opID) else { return }
 
                 phase = .working(status: "Logging “\(transcript.prefix(26))”…")
                 let result = try await nebius.parseTransactions(
@@ -202,27 +216,30 @@ final class LumaAIOrchestrator {
                     reasoningEffort: effort
                 )
                 try Task.checkCancellation()
+                guard owns(opID) else { return }
 
                 await commitParsedResult(
                     result,
+                    operationID: opID,
                     originalPrompt: transcript,
-                    accounts: accounts,
                     in: context,
                     logoCredentials: logoCreds
                 )
             } catch is CancellationError {
-                phase = .idle
+                finishIdleIfOwned(opID)
             } catch {
+                guard owns(opID) else { return }
                 Self.logger.error("Voice logging failed: \(error.localizedDescription, privacy: .public)")
                 errorBanner = error.localizedDescription
-                phase = .idle
+                finishIdleIfOwned(opID)
             }
         }
     }
 
-    // MARK: - Cancel
+    // MARK: - Cancel & Reset
 
     func cancelActiveWork() {
+        activeOperationID = nil
         activeTask?.cancel()
         activeTask = nil
         if recorder.isRecording {
@@ -231,8 +248,42 @@ final class LumaAIOrchestrator {
         phase = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .typing
     }
 
+    /// Stops any pending AI/voice work and clears arrival highlights before a ledger reset or demo reload.
+    func invalidateForDataReset() {
+        cancelActiveWork()
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        newlyLoggedTransactionIDs.removeAll()
+        errorBanner = nil
+    }
+
     func dismissError() {
         errorBanner = nil
+    }
+
+    // MARK: - Operation Ownership Helpers
+
+    private func beginNewOperation(initialPhase: ComposerPhase) -> UUID {
+        activeTask?.cancel()
+        activeTask = nil
+        if recorder.isRecording {
+            recorder.stopAndDiscard()
+        }
+        errorBanner = nil
+        let id = UUID()
+        activeOperationID = id
+        phase = initialPhase
+        return id
+    }
+
+    private func owns(_ opID: UUID) -> Bool {
+        activeOperationID == opID
+    }
+
+    private func finishIdleIfOwned(_ opID: UUID) {
+        guard owns(opID) else { return }
+        activeOperationID = nil
+        phase = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .typing
     }
 
     // MARK: - Shared Pipeline
@@ -244,8 +295,7 @@ final class LumaAIOrchestrator {
         in context: ModelContext,
         keyStore: APIKeyStore
     ) {
-        cancelActiveWork()
-        phase = .working(status: initialStatus)
+        let opID = beginNewOperation(initialPhase: .working(status: initialStatus))
 
         let accountSnapshots = accounts.map {
             AccountContextItem(name: $0.name, kind: $0.kind.label, isDefault: $0.isDefault)
@@ -265,47 +315,46 @@ final class LumaAIOrchestrator {
                     reasoningEffort: effort
                 )
                 try Task.checkCancellation()
+                guard owns(opID) else { return }
 
                 await commitParsedResult(
                     result,
+                    operationID: opID,
                     originalPrompt: userPrompt,
-                    accounts: accounts,
                     in: context,
                     logoCredentials: logoCreds
                 )
             } catch is CancellationError {
-                phase = .idle
+                finishIdleIfOwned(opID)
             } catch {
+                guard owns(opID) else { return }
                 Self.logger.error("Text logging failed: \(error.localizedDescription, privacy: .public)")
                 errorBanner = error.localizedDescription
-                phase = .idle
+                finishIdleIfOwned(opID)
             }
         }
     }
 
     private func commitParsedResult(
         _ result: LumaParseResult,
+        operationID opID: UUID,
         originalPrompt: String,
-        accounts: [Account],
         in context: ModelContext,
         logoCredentials: LogoSearchCredentials
     ) async {
-        // Show the crisp parsed summary in the glowing capsule (just like "Logging Rs 1,850 at KFC…")
+        guard owns(opID), !Task.isCancelled else { return }
         phase = .working(status: result.statusSummary)
 
-        let defaultAccount = accounts.first(where: \.isDefault) ?? accounts.first
-        var created: [(Transaction, ParsedTransactionDraft)] = []
-
-        // Attempt a fast parallel logo lookup (bounded ~2.0s) so recognized brand logos land immediately with the row
+        // Non-blocking bounded logo prefetch (returns at 2.0s max even if network continues in background)
         var prefetchedLogos: [Int: CachedLogo] = [:]
         await withTaskGroup(of: (Int, CachedLogo?).self) { group in
             for (index, draft) in result.transactions.enumerated() where draft.isRecognizedBrand {
                 let title = draft.title
                 let domain = draft.brandDomain
                 group.addTask {
-                    let found = await Self.boundedLogoLookup(
-                        name: title,
-                        domain: domain,
+                    let found = await LogoDiscoveryService.shared.resolveLogoWithinDeadline(
+                        for: title,
+                        domainHint: domain,
                         credentials: logoCredentials,
                         timeoutSeconds: 2.0
                     )
@@ -319,41 +368,74 @@ final class LumaAIOrchestrator {
             }
         }
 
-        if Task.isCancelled {
-            phase = .idle
+        guard owns(opID), !Task.isCancelled else { return }
+
+        // Resolve accounts from the LIVE ModelContext so reset/deleted accounts are never targeted
+        let liveDescriptor = FetchDescriptor<Account>(
+            sortBy: [SortDescriptor(\.sortOrder), SortDescriptor(\.createdAt)]
+        )
+        let liveAccounts = (try? context.fetch(liveDescriptor)) ?? []
+        let defaultAccount = liveAccounts.first(where: \.isDefault) ?? liveAccounts.first
+
+        var specs: [TransactionCreationSpec] = []
+        specs.reserveCapacity(result.transactions.count)
+
+        for (index, draft) in result.transactions.enumerated() {
+            let matchedAccount: Account?
+            let destinationAccount: Account?
+
+            if draft.kind == .transfer {
+                matchedAccount = matchAccount(named: draft.accountName, in: liveAccounts) ?? defaultAccount
+                destinationAccount = matchAccount(named: draft.destinationAccountName, in: liveAccounts)
+                guard let from = matchedAccount, let to = destinationAccount, from.id != to.id else {
+                    errorBanner = "Couldn't log transfer “\(draft.title)”: specify two different existing accounts."
+                    finishIdleIfOwned(opID)
+                    return
+                }
+            } else {
+                matchedAccount = matchAccount(named: draft.accountName, in: liveAccounts) ?? defaultAccount
+                destinationAccount = nil
+                guard matchedAccount != nil else {
+                    errorBanner = LedgerError.missingAccount.localizedDescription
+                    finishIdleIfOwned(opID)
+                    return
+                }
+            }
+
+            let logo = prefetchedLogos[index]
+            specs.append(
+                TransactionCreationSpec(
+                    title: draft.title,
+                    amount: draft.amount,
+                    kind: draft.kind,
+                    category: draft.category,
+                    date: draft.date,
+                    note: draft.note,
+                    account: matchedAccount,
+                    destinationAccount: destinationAccount,
+                    loggedWithLuma: true,
+                    originalPrompt: originalPrompt,
+                    logoSlug: logo?.slug,
+                    logoPlate: logo?.plate ?? .white
+                )
+            )
+        }
+
+        let createdTransactions: [Transaction]
+        do {
+            createdTransactions = try LedgerOperations.createTransactionsBatch(specs, in: context)
+        } catch {
+            Self.logger.error("Atomic AI batch commit failed: \(error.localizedDescription, privacy: .public)")
+            errorBanner = error.localizedDescription
+            finishIdleIfOwned(opID)
             return
         }
 
-        for (index, draft) in result.transactions.enumerated() {
-            let matchedAccount = matchAccount(named: draft.accountName, in: accounts) ?? defaultAccount
-            let destinationAccount = draft.kind == .transfer
-                ? matchAccount(named: draft.destinationAccountName, in: accounts)
-                : nil
-
-            let logo = prefetchedLogos[index]
-            let tx = LedgerOperations.createTransaction(
-                in: context,
-                title: draft.title,
-                amount: draft.amount,
-                kind: draft.kind,
-                category: draft.category,
-                date: draft.date,
-                note: draft.note,
-                account: matchedAccount,
-                destinationAccount: destinationAccount,
-                loggedWithLuma: true,
-                originalPrompt: originalPrompt,
-                logoSlug: logo?.slug,
-                logoPlate: logo?.plate ?? .white
-            )
-            created.append((tx, draft))
-        }
-
-        let newIDs = Set(created.map(\.0.id))
+        // Publish success highlight ONLY after SwiftData persistence succeeded
+        let newIDs = Set(createdTransactions.map(\.id))
         newlyLoggedTransactionIDs = newIDs
-        phase = .idle
+        finishIdleIfOwned(opID)
 
-        // Keep the subtle mint-sky-blush arrival highlight visible for 4.5s, then gently settle
         highlightClearTask?.cancel()
         highlightClearTask = Task {
             try? await Task.sleep(for: .seconds(4.5))
@@ -361,43 +443,26 @@ final class LumaAIOrchestrator {
             newlyLoggedTransactionIDs.subtract(newIDs)
         }
 
-        // If a recognized brand didn't finish within the 2s window, finish fetching it in the background
-        for (tx, draft) in created where draft.isRecognizedBrand && tx.logoSlug == nil {
+        // Finish applying logos in background for any recognized brand whose lookup exceeded 2.0s
+        for (tx, draft) in zip(createdTransactions, result.transactions)
+        where draft.isRecognizedBrand && tx.logoSlug == nil {
+            let txID = tx.id
+            let title = draft.title
+            let domain = draft.brandDomain
             Task {
                 if let logo = await LogoDiscoveryService.shared.resolveLogo(
-                    for: draft.title,
-                    domainHint: draft.brandDomain,
+                    for: title,
+                    domainHint: domain,
                     credentials: logoCredentials
                 ) {
-                    tx.logoSlug = logo.slug
-                    tx.logoPlate = logo.plate
-                    try? context.save()
+                    let fetch = FetchDescriptor<Transaction>(predicate: #Predicate { $0.id == txID })
+                    if let liveTx = try? context.fetch(fetch).first {
+                        liveTx.logoSlug = logo.slug
+                        liveTx.logoPlate = logo.plate
+                        try? context.save()
+                    }
                 }
             }
-        }
-    }
-
-    nonisolated private static func boundedLogoLookup(
-        name: String,
-        domain: String?,
-        credentials: LogoSearchCredentials,
-        timeoutSeconds: Double
-    ) async -> CachedLogo? {
-        await withTaskGroup(of: CachedLogo?.self) { group in
-            group.addTask {
-                await LogoDiscoveryService.shared.resolveLogo(
-                    for: name,
-                    domainHint: domain,
-                    credentials: credentials
-                )
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 

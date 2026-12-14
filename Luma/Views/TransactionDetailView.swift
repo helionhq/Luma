@@ -17,6 +17,7 @@ struct TransactionDetailView: View {
     @State private var showEditAmountTitleSheet = false
     @State private var isRefreshingLogo = false
     @State private var logoRefreshToken = UUID()
+    @State private var ledgerError: String?
 
     var body: some View {
         ZStack {
@@ -43,19 +44,35 @@ struct TransactionDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Delete Transaction", role: .destructive) {
-                LedgerOperations.deleteTransaction(transaction, in: modelContext)
-                dismiss()
+                do {
+                    try LedgerOperations.deleteTransaction(transaction, in: modelContext)
+                    dismiss()
+                } catch {
+                    ledgerError = error.localizedDescription
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Your account balance will be adjusted automatically.")
+        }
+        .alert("Couldn't Update Transaction", isPresented: Binding(
+            get: { ledgerError != nil },
+            set: { if !$0 { ledgerError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(ledgerError ?? "")
         }
         .sheet(isPresented: $showDatePickerSheet) {
             DateEditorSheet(
                 date: Binding(
                     get: { transaction.date },
                     set: { newDate in
-                        LedgerOperations.updateTransaction(transaction, in: modelContext, date: newDate)
+                        do {
+                            try LedgerOperations.updateTransaction(transaction, in: modelContext, date: newDate)
+                        } catch {
+                            ledgerError = error.localizedDescription
+                        }
                     }
                 )
             )
@@ -68,7 +85,11 @@ struct TransactionDetailView: View {
                 note: transaction.note,
                 originalPrompt: transaction.originalPrompt
             ) { updated in
-                LedgerOperations.updateTransaction(transaction, in: modelContext, note: updated)
+                do {
+                    try LedgerOperations.updateTransaction(transaction, in: modelContext, note: updated)
+                } catch {
+                    ledgerError = error.localizedDescription
+                }
             }
             .presentationDetents([.height(300)])
             .presentationCornerRadius(38)
@@ -79,14 +100,19 @@ struct TransactionDetailView: View {
                 title: transaction.title,
                 amount: transaction.amount
             ) { newTitle, newAmount in
-                LedgerOperations.updateTransaction(
-                    transaction,
-                    in: modelContext,
-                    title: newTitle,
-                    amount: newAmount
-                )
+                do {
+                    try LedgerOperations.updateTransaction(
+                        transaction,
+                        in: modelContext,
+                        title: newTitle,
+                        amount: newAmount
+                    )
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
             }
-            .presentationDetents([.height(310)])
+            .presentationDetents([.height(320)])
             .presentationCornerRadius(38)
             .presentationDragIndicator(.hidden)
         }
@@ -126,6 +152,7 @@ struct TransactionDetailView: View {
                 } label: {
                     Label("Duplicate Today", systemImage: "doc.on.doc")
                 }
+                .disabled(!canDuplicate)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .bold))
@@ -186,12 +213,35 @@ struct TransactionDetailView: View {
 
     // MARK: - Editable Fields Card
 
+    private var sourceAccountOptions: [Account] {
+        if transaction.kind == .transfer, let destID = transaction.destinationAccount?.id {
+            return accounts.filter { $0.id != destID }
+        }
+        return accounts
+    }
+
+    private var canDuplicate: Bool {
+        switch transaction.kind {
+        case .expense, .income:
+            return transaction.account != nil
+        case .transfer:
+            guard let from = transaction.account, let to = transaction.destinationAccount else {
+                return false
+            }
+            return from.id != to.id
+        }
+    }
+
     private var fieldsCard: some View {
         VStack(spacing: 0) {
             Menu {
-                ForEach(accounts) { account in
+                ForEach(sourceAccountOptions) { account in
                     Button {
-                        LedgerOperations.updateTransaction(transaction, in: modelContext, account: .some(account))
+                        do {
+                            try LedgerOperations.updateTransaction(transaction, in: modelContext, account: .some(account))
+                        } catch {
+                            ledgerError = error.localizedDescription
+                        }
                     } label: {
                         if transaction.account?.id == account.id {
                             Label(account.name, systemImage: "checkmark")
@@ -214,11 +264,15 @@ struct TransactionDetailView: View {
                 Menu {
                     ForEach(accounts.filter { $0.id != transaction.account?.id }) { account in
                         Button {
-                            LedgerOperations.updateTransaction(
-                                transaction,
-                                in: modelContext,
-                                destinationAccount: .some(account)
-                            )
+                            do {
+                                try LedgerOperations.updateTransaction(
+                                    transaction,
+                                    in: modelContext,
+                                    destinationAccount: .some(account)
+                                )
+                            } catch {
+                                ledgerError = error.localizedDescription
+                            }
                         } label: {
                             if transaction.destinationAccount?.id == account.id {
                                 Label(account.name, systemImage: "checkmark")
@@ -241,7 +295,11 @@ struct TransactionDetailView: View {
             Menu {
                 ForEach(TransactionCategory.allCases) { category in
                     Button {
-                        LedgerOperations.updateTransaction(transaction, in: modelContext, category: category)
+                        do {
+                            try LedgerOperations.updateTransaction(transaction, in: modelContext, category: category)
+                        } catch {
+                            ledgerError = error.localizedDescription
+                        }
                     } label: {
                         if transaction.category == category {
                             Label(category.rawValue, systemImage: "checkmark")
@@ -342,21 +400,25 @@ struct TransactionDetailView: View {
     }
 
     private func duplicateTransaction() {
-        LedgerOperations.createTransaction(
-            in: modelContext,
-            title: transaction.title,
-            amount: transaction.amount,
-            kind: transaction.kind,
-            category: transaction.category,
-            date: .now,
-            note: transaction.note,
-            account: transaction.account,
-            destinationAccount: transaction.destinationAccount,
-            loggedWithLuma: false,
-            logoSlug: transaction.logoSlug,
-            logoPlate: transaction.logoPlate
-        )
-        dismiss()
+        do {
+            try LedgerOperations.createTransaction(
+                in: modelContext,
+                title: transaction.title,
+                amount: transaction.amount,
+                kind: transaction.kind,
+                category: transaction.category,
+                date: .now,
+                note: transaction.note,
+                account: transaction.account,
+                destinationAccount: transaction.destinationAccount,
+                loggedWithLuma: false,
+                logoSlug: transaction.logoSlug,
+                logoPlate: transaction.logoPlate
+            )
+            dismiss()
+        } catch {
+            ledgerError = error.localizedDescription
+        }
     }
 }
 
@@ -427,17 +489,22 @@ private struct NoteEditorSheet: View {
 private struct EditTitleAmountSheet: View {
     @State private var title: String
     @State private var amountText: String
-    let onSave: (String, Int) -> Void
+    @State private var errorMessage: String?
+    let onSave: (String, Int) -> String?
     @Environment(\.dismiss) private var dismiss
 
-    init(title: String, amount: Int, onSave: @escaping (String, Int) -> Void) {
+    init(title: String, amount: Int, onSave: @escaping (String, Int) -> String?) {
         self._title = State(initialValue: title)
         self._amountText = State(initialValue: "\(amount)")
         self.onSave = onSave
     }
 
-    private var parsedAmount: Int {
-        Int(amountText.filter(\.isNumber)) ?? 0
+    private var parsedAmount: Int? {
+        PKRFormatter.parseAmount(amountText, allowNegative: false)
+    }
+
+    private var isAmountInvalid: Bool {
+        !amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (parsedAmount == nil || (parsedAmount ?? 0) <= 0)
     }
 
     var body: some View {
@@ -448,10 +515,17 @@ private struct EditTitleAmountSheet: View {
                     tone: .ink,
                     size: .sm,
                     accessibilityLabel: "Save",
-                    isDisabled: title.trimmingCharacters(in: .whitespaces).isEmpty || parsedAmount <= 0
+                    isDisabled: title.trimmingCharacters(in: .whitespaces).isEmpty || (parsedAmount ?? 0) <= 0
                 ) {
-                    onSave(title, parsedAmount)
-                    dismiss()
+                    guard let validAmount = parsedAmount, validAmount > 0 else {
+                        errorMessage = "Enter a positive whole PKR amount without decimals."
+                        return
+                    }
+                    if let err = onSave(title, validAmount) {
+                        errorMessage = err
+                    } else {
+                        dismiss()
+                    }
                 }
             }
 
@@ -466,11 +540,23 @@ private struct EditTitleAmountSheet: View {
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .monospacedDigit()
-                        .foregroundStyle(LumaColor.ink)
+                        .foregroundStyle(isAmountInvalid ? LumaColor.spend : LumaColor.ink)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: LumaRadius.lg, style: .continuous))
             .padding(.horizontal, 16)
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: 13))
+                    .foregroundStyle(LumaColor.spend)
+                    .padding(.horizontal, 24)
+            } else if isAmountInvalid {
+                Text("Enter whole rupees only (no decimals).")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LumaColor.spend)
+                    .padding(.horizontal, 24)
+            }
 
             Spacer()
         }

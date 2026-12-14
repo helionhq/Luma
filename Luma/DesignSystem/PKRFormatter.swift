@@ -43,6 +43,43 @@ nonisolated enum PKRFormatter {
         }
     }
 
+    /// Strictly parses a whole-rupee integer string (allowing optional `"Rs"` prefix and `,` separators),
+    /// rejecting decimal notation (e.g. `"12.50"`) or non-numeric characters instead of silently stripping them.
+    static func parseAmount(_ raw: String, allowNegative: Bool = false) -> Int? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        // Normalize typographic minus to ASCII minus
+        cleaned = cleaned.replacingOccurrences(of: "\u{2212}", with: "-")
+
+        var isNegative = false
+        if cleaned.hasPrefix("-") {
+            guard allowNegative else { return nil }
+            isNegative = true
+            cleaned.removeFirst()
+            cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        } else if cleaned.hasPrefix("+") {
+            cleaned.removeFirst()
+            cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        }
+
+        if cleaned.lowercased().hasPrefix("rs") {
+            cleaned.removeFirst(2)
+            cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        }
+
+        // Remove thousand-separator commas only; reject dots, letters, or extra signs
+        cleaned = cleaned.replacingOccurrences(of: ",", with: "")
+        guard !cleaned.isEmpty, cleaned.allSatisfy(\.isASCII), cleaned.allSatisfy(\.isNumber) else {
+            return nil
+        }
+
+        guard let magnitude = Int(cleaned), magnitude <= 1_000_000_000_000 else {
+            return nil
+        }
+        return isNegative ? -magnitude : magnitude
+    }
+
     /// Formats a transaction day label for row metadata:
     /// `"Today"`, `"Yesterday"`, or `"Dec 11"` (or `"Dec 11, 2025"` if another year).
     /// Never includes a clock time (logging can happen later).

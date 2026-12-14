@@ -20,6 +20,7 @@ struct AddTransactionSheet: View {
     @State private var note: String = ""
     @State private var showDatePicker = false
     @State private var caretVisible = true
+    @State private var saveError: String?
 
     @FocusState private var focusedField: Field?
 
@@ -135,6 +136,14 @@ struct AddTransactionSheet: View {
             if destinationAccountID == nil {
                 destinationAccountID = accounts.first(where: { $0.id != selectedAccountID })?.id
             }
+        }
+        .alert("Couldn't Save Transaction", isPresented: Binding(
+            get: { saveError != nil },
+            set: { if !$0 { saveError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
         }
     }
 
@@ -316,18 +325,24 @@ struct AddTransactionSheet: View {
             resolvedTitle = category.rawValue
         }
 
-        let tx = LedgerOperations.createTransaction(
-            in: modelContext,
-            title: resolvedTitle,
-            amount: numericAmount,
-            kind: kind,
-            category: kind == .transfer ? .transfer : category,
-            date: date,
-            note: note,
-            account: selectedAccount,
-            destinationAccount: destinationAccount,
-            loggedWithLuma: false
-        )
+        let tx: Transaction
+        do {
+            tx = try LedgerOperations.createTransaction(
+                in: modelContext,
+                title: resolvedTitle,
+                amount: numericAmount,
+                kind: kind,
+                category: kind == .transfer ? .transfer : category,
+                date: date,
+                note: note,
+                account: selectedAccount,
+                destinationAccount: destinationAccount,
+                loggedWithLuma: false
+            )
+        } catch {
+            saveError = error.localizedDescription
+            return
+        }
 
         // Opportunistically fetch & cache brand logo in background when user typed a specific merchant name
         if kind != .transfer && !trimmedTitle.isEmpty {
@@ -337,15 +352,19 @@ struct AddTransactionSheet: View {
                 exaKey: keyStore.value(for: .exa),
                 contextDevKey: keyStore.value(for: .contextDev)
             )
+            let txID = tx.id
             let context = modelContext
             Task {
                 if let logo = await LogoDiscoveryService.shared.resolveLogo(
                     for: resolvedTitle,
                     credentials: creds
                 ) {
-                    tx.logoSlug = logo.slug
-                    tx.logoPlate = logo.plate
-                    try? context.save()
+                    let fetch = FetchDescriptor<Transaction>(predicate: #Predicate { $0.id == txID })
+                    if let liveTx = try? context.fetch(fetch).first {
+                        liveTx.logoSlug = logo.slug
+                        liveTx.logoPlate = logo.plate
+                        try? context.save()
+                    }
                 }
             }
         }

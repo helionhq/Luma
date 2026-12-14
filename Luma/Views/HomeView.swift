@@ -76,9 +76,11 @@ struct HomeView: View {
                 .presentationDragIndicator(.hidden)
         }
         .sheet(isPresented: $showSettingsSheet) {
-            SettingsSheet()
-                .presentationCornerRadius(38)
-                .presentationDragIndicator(.hidden)
+            SettingsSheet(onBeforeLedgerReset: {
+                orchestrator.invalidateForDataReset()
+            })
+            .presentationCornerRadius(38)
+            .presentationDragIndicator(.hidden)
         }
         .onChange(of: orchestrator.needsAPIKeySetup) { _, needsSetup in
             if needsSetup {

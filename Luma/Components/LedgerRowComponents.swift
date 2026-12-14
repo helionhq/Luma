@@ -234,7 +234,6 @@ struct LumaListRow<Trailing: View>: View {
                 .font(.system(size: 16))
                 .tracking(-0.3)
                 .foregroundStyle(valueColor)
-                .lineLimit(1)
         }
     }
 
@@ -260,6 +259,7 @@ struct LumaListRow<Trailing: View>: View {
             Spacer(minLength: 12)
 
             trailing()
+                .lineLimit(1)
 
             if showChevron {
                 Image(systemName: "chevron.right")

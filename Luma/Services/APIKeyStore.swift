@@ -110,7 +110,10 @@ final class APIKeyStore {
             return 0
         }
         var imported = 0
-        let lowered = Dictionary(uniqueKeysWithValues: dict.map { ($0.key.lowercased(), $0.value) })
+        let lowered = Dictionary(
+            dict.map { ($0.key.lowercased(), $0.value) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let mapping: [(KeySlot, [String])] = [
             (.nebius, ["nebius", "nebius_api_key", "tokenfactory"]),
             (.assemblyAI, ["assemblyai", "assembly_ai", "assemblyai_api_key"]),

@@ -18,11 +18,6 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_LANGUAGE: en
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    LUMA_NEBIUS_API_KEY: ""
-    LUMA_ASSEMBLYAI_API_KEY: ""
-    LUMA_FIRECRAWL_API_KEY: ""
-    LUMA_EXA_API_KEY: ""
-    LUMA_CONTEXTDEV_API_KEY: ""
 
 configFiles:
   Debug: Config/Base.xcconfig
@@ -57,3 +52,12 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         SWIFT_APPROACHABLE_CONCURRENCY: YES
+
+schemes:
+  Luma:
+    build:
+      targets:
+        Luma: all
+    test:
+      targets:
+        - LumaTests

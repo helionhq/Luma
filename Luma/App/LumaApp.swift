@@ -25,8 +25,8 @@ struct LumaApp: App {
     }
 }
 
-/// Re-enables iOS's native edge swipe-back gesture on pushed views that hide the system navigation bar
-/// to present Luma's custom Liquid Glass back button.
+/// Re-enables iOS's native edge swipe-back gesture on pushed views that hide the system navigation bar,
+/// while refusing pops at the root and restoring the original delegate when the pushed view leaves.
 private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> EnablerController {
         EnablerController()
@@ -34,11 +34,59 @@ private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: EnablerController, context: Context) {}
 
-    final class EnablerController: UIViewController {
+    final class EnablerController: UIViewController, UIGestureRecognizerDelegate {
+        private weak var trackedNavigationController: UINavigationController?
+        private weak var originalDelegate: (any UIGestureRecognizerDelegate)?
+        private var didInstallDelegate = false
+
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-            navigationController?.interactivePopGestureRecognizer?.delegate = nil
+            if parent != nil {
+                installDelegateIfNeeded()
+            } else {
+                restoreOriginalDelegate()
+            }
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            installDelegateIfNeeded()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            if isMovingFromParent || parent == nil {
+                restoreOriginalDelegate()
+            }
+        }
+
+        deinit {
+            // Best-effort safety; primary restoration happens synchronously in didMove/viewDidDisappear.
+        }
+
+        private func installDelegateIfNeeded() {
+            guard !didInstallDelegate, let nav = navigationController else { return }
+            trackedNavigationController = nav
+            originalDelegate = nav.interactivePopGestureRecognizer?.delegate
+            nav.interactivePopGestureRecognizer?.isEnabled = true
+            nav.interactivePopGestureRecognizer?.delegate = self
+            didInstallDelegate = true
+        }
+
+        private func restoreOriginalDelegate() {
+            guard didInstallDelegate else { return }
+            if let recognizer = trackedNavigationController?.interactivePopGestureRecognizer,
+               recognizer.delegate === self {
+                recognizer.delegate = originalDelegate
+            }
+            trackedNavigationController = nil
+            originalDelegate = nil
+            didInstallDelegate = false
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = trackedNavigationController else { return false }
+            return nav.viewControllers.count > 1
         }
     }
 }

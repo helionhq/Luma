@@ -9,6 +9,8 @@ struct SettingsSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
+    var onBeforeLedgerReset: (() -> Void)? = nil
+
     @State private var keyStore = APIKeyStore.shared
 
     @State private var revealedSlots: Set<APIKeyStore.KeySlot> = []
@@ -18,6 +20,7 @@ struct SettingsSheet: View {
     @State private var importFeedback: String?
     @State private var showResetConfirmation = false
     @State private var showSampleConfirmation = false
+    @State private var persistenceError: String?
 
     private enum TestStatus: Equatable {
         case idle
@@ -53,8 +56,13 @@ struct SettingsSheet: View {
             titleVisibility: .visible
         ) {
             Button("Load Sample Data") {
-                LedgerOperations.loadSampleData(in: modelContext)
-                dismiss()
+                onBeforeLedgerReset?()
+                do {
+                    try LedgerOperations.loadSampleData(in: modelContext)
+                    dismiss()
+                } catch {
+                    persistenceError = error.localizedDescription
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -66,13 +74,25 @@ struct SettingsSheet: View {
             titleVisibility: .visible
         ) {
             Button("Reset Everything", role: .destructive) {
-                LedgerOperations.clearAllData(in: modelContext)
-                LedgerOperations.ensureDefaultAccountExists(in: modelContext)
-                dismiss()
+                onBeforeLedgerReset?()
+                do {
+                    try LedgerOperations.resetToDefaultAccount(in: modelContext)
+                    dismiss()
+                } catch {
+                    persistenceError = error.localizedDescription
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Your API keys in Keychain will remain untouched.")
+        }
+        .alert("Couldn't Update Data", isPresented: Binding(
+            get: { persistenceError != nil },
+            set: { if !$0 { persistenceError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(persistenceError ?? "")
         }
     }
 

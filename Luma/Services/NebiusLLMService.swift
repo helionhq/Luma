@@ -249,9 +249,13 @@ nonisolated struct NebiusLLMService: Sendable {
             throw NebiusLLMError.invalidJSONResponse(error.localizedDescription)
         }
 
+        let maxSupportedPKR = 1_000_000_000_000.0
         let drafts: [ParsedTransactionDraft] = decoded.transactions.compactMap { raw in
-            let roundedAmount = Int(raw.amount.rounded())
-            guard roundedAmount > 0 else { return nil }
+            guard raw.amount.isFinite else { return nil }
+            let rounded = raw.amount.rounded()
+            guard rounded >= 1, rounded <= maxSupportedPKR, let roundedAmount = Int(exactly: rounded) else {
+                return nil
+            }
             let cleanTitle = raw.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTitle.isEmpty else { return nil }
 
@@ -308,13 +312,22 @@ nonisolated struct NebiusLLMService: Sendable {
         return trimmed
     }
 
-    private static func formatISODay(_ date: Date) -> String {
-        let cal = Calendar(identifier: .gregorian)
-        let comps = cal.dateComponents([.year, .month, .day], from: date)
+    private static var gregorianLocalCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        return cal
+    }
+
+    private static func formatISODay(_ date: Date, calendar: Calendar = gregorianLocalCalendar) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
     }
 
-    private static func parseISODay(_ raw: String?, fallback: Date) -> Date {
+    static func parseISODay(
+        _ raw: String?,
+        fallback: Date,
+        calendar: Calendar = gregorianLocalCalendar
+    ) -> Date {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return fallback
         }
@@ -323,20 +336,22 @@ nonisolated struct NebiusLLMService: Sendable {
               let year = Int(parts[0]),
               let month = Int(parts[1]),
               let day = Int(parts[2]),
+              (1900...2200).contains(year),
               (1...12).contains(month),
               (1...31).contains(day) else {
             return fallback
         }
-        let cal = Calendar.current
         var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = calendar.timeZone
         comps.year = year
         comps.month = month
         comps.day = day
         comps.hour = 12
-        guard let parsed = cal.date(from: comps) else {
+        guard let parsed = calendar.date(from: comps) else {
             return fallback
         }
-        if cal.isDate(parsed, inSameDayAs: fallback) {
+        if calendar.isDate(parsed, inSameDayAs: fallback) {
             return fallback
         }
         return parsed

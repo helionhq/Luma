@@ -35,6 +35,16 @@ struct PKRFormatterTests {
         #expect(PKRFormatter.relativeDay(yesterday, reference: ref, calendar: cal) == "Yesterday")
         #expect(PKRFormatter.relativeDay(earlier, reference: ref, calendar: cal) == "Dec 11")
     }
+
+    @Test func `strictly parses whole PKR amounts and rejects decimal notation`() {
+        #expect(PKRFormatter.parseAmount("1850") == 1_850)
+        #expect(PKRFormatter.parseAmount("Rs 1,248,050") == 1_248_050)
+        #expect(PKRFormatter.parseAmount("-5,000", allowNegative: true) == -5_000)
+        #expect(PKRFormatter.parseAmount("-500", allowNegative: false) == nil)
+        #expect(PKRFormatter.parseAmount("12.50") == nil)
+        #expect(PKRFormatter.parseAmount("12.50", allowNegative: true) == nil)
+        #expect(PKRFormatter.parseAmount("abc") == nil)
+    }
 }
 
 @Suite("Ledger Calculations")
@@ -128,6 +138,41 @@ struct NebiusLLMServiceTests {
         #expect(second.isRecognizedBrand == false)
         #expect(second.accountName == nil)
     }
+
+    @Test func `rejects out-of-range AI amounts without crashing`() {
+        let raw = """
+        {
+          "status_summary": "Logging…",
+          "transactions": [
+            {
+              "title": "Overflow",
+              "amount": 1e20,
+              "kind": "expense",
+              "category": "Other",
+              "date_iso": "2026-12-14",
+              "note": "",
+              "is_recognized_brand": false
+            }
+          ]
+        }
+        """
+
+        #expect(throws: NebiusLLMError.self) {
+            _ = try NebiusLLMService.decodeStructuredResponse(raw)
+        }
+    }
+
+    @Test func `parses ISO dates using Gregorian calendar`() throws {
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let ref = try #require(greg.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)))
+
+        let parsed = NebiusLLMService.parseISODay("2026-12-11", fallback: ref, calendar: greg)
+        let comps = greg.dateComponents([.year, .month, .day], from: parsed)
+        #expect(comps.year == 2026)
+        #expect(comps.month == 12)
+        #expect(comps.day == 11)
+    }
 }
 
 @Suite("On-Device Logo Cache")
@@ -162,5 +207,39 @@ struct LogoCacheTests {
             Issue.record("Expected cache miss after invalidation")
             return
         }
+    }
+
+    @Test func `preserves custom account icons across cache clearing and isolates them from brand slugs`() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LumaLogoCacheCustom-\(UUID().uuidString)", isDirectory: true)
+        let customDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LumaCustomIcons-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: customDir)
+        }
+
+        let cache = LogoCache(directoryURL: tempDir, customDirectoryURL: customDir)
+        let brandPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x01])
+        let customPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x02])
+
+        let brandSlug = LogoCache.slug(for: "Meezan Bank")
+        await cache.store(CachedLogo(slug: brandSlug, pngData: brandPNG, plate: .cover, source: "firecrawl"))
+        let custom = await cache.storeCustomIcon(pngData: customPNG, plate: .cover)
+
+        #expect(custom.slug != brandSlug)
+        #expect(LogoCache.isCustomSlug(custom.slug))
+
+        await cache.clearAll()
+
+        // Brand download cache is cleared, custom icon remains intact
+        if case .hit = await cache.lookup(slug: brandSlug) {
+            Issue.record("Expected downloaded brand cache to be cleared")
+        }
+        guard case .hit(let survivingCustom) = await cache.lookup(slug: custom.slug) else {
+            Issue.record("Expected custom icon to survive Clear Logo Cache")
+            return
+        }
+        #expect(survivingCustom.pngData == customPNG)
     }
 }

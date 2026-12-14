@@ -2,8 +2,47 @@ import Foundation
 import SwiftData
 import os
 
+enum LedgerError: LocalizedError, Sendable {
+    case invalidAmount
+    case invalidTransferEndpoints
+    case missingAccount
+    case cannotDeleteLastAccount
+    case persistenceFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAmount:
+            "Amount must be a positive whole PKR value."
+        case .invalidTransferEndpoints:
+            "Transfers require two different existing accounts (From and To)."
+        case .missingAccount:
+            "Please select an account before saving."
+        case .cannotDeleteLastAccount:
+            "You need to keep at least one account."
+        case .persistenceFailed(let message):
+            "Couldn't save changes: \(message)"
+        }
+    }
+}
+
+/// Input specification for one transaction inside an atomic batch creation.
+struct TransactionCreationSpec {
+    let title: String
+    let amount: Int
+    let kind: TransactionKind
+    let category: TransactionCategory
+    let date: Date
+    let note: String
+    let account: Account?
+    let destinationAccount: Account?
+    let loggedWithLuma: Bool
+    let originalPrompt: String?
+    let logoSlug: String?
+    let logoPlate: LogoPlate
+}
+
 /// Transactional ledger operations on SwiftData's `ModelContext`.
-/// Guarantees every transaction create/edit/delete updates account balances atomically.
+/// Validates invariants before mutating balances and rolls back `ModelContext` on persistence failure.
 enum LedgerOperations {
     private static let logger = Logger(subsystem: "com.luma.finance", category: "Ledger")
 
@@ -22,32 +61,73 @@ enum LedgerOperations {
         originalPrompt: String? = nil,
         logoSlug: String? = nil,
         logoPlate: LogoPlate = .white
-    ) -> Transaction {
-        let sanitizedAmount = abs(amount)
-        let tx = Transaction(
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            amount: sanitizedAmount,
+    ) throws -> Transaction {
+        let spec = TransactionCreationSpec(
+            title: title,
+            amount: amount,
             kind: kind,
             category: category,
             date: date,
-            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            note: note,
+            account: account,
+            destinationAccount: destinationAccount,
             loggedWithLuma: loggedWithLuma,
             originalPrompt: originalPrompt,
             logoSlug: logoSlug,
-            logoPlate: logoPlate,
-            account: account,
-            destinationAccount: kind == .transfer ? destinationAccount : nil
+            logoPlate: logoPlate
         )
-        context.insert(tx)
-        applyBalanceEffect(
-            amount: sanitizedAmount,
-            kind: kind,
-            account: account,
-            destinationAccount: destinationAccount,
-            multiplier: 1
-        )
-        save(context)
-        return tx
+        let created = try createTransactionsBatch([spec], in: context)
+        return created[0]
+    }
+
+    /// Validates and persists a batch of transactions atomically in one `save()` call.
+    @discardableResult
+    static func createTransactionsBatch(
+        _ specs: [TransactionCreationSpec],
+        in context: ModelContext
+    ) throws -> [Transaction] {
+        // Validate every item before touching any account balances or inserting into context
+        for spec in specs {
+            try validateTransaction(
+                amount: spec.amount,
+                kind: spec.kind,
+                account: spec.account,
+                destinationAccount: spec.destinationAccount
+            )
+        }
+
+        var inserted: [Transaction] = []
+        inserted.reserveCapacity(specs.count)
+
+        for spec in specs {
+            let sanitizedAmount = abs(spec.amount)
+            let tx = Transaction(
+                title: spec.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                amount: sanitizedAmount,
+                kind: spec.kind,
+                category: spec.category,
+                date: spec.date,
+                note: spec.note.trimmingCharacters(in: .whitespacesAndNewlines),
+                loggedWithLuma: spec.loggedWithLuma,
+                originalPrompt: spec.originalPrompt,
+                logoSlug: spec.logoSlug,
+                logoPlate: spec.logoPlate,
+                account: spec.account,
+                destinationAccount: spec.kind == .transfer ? spec.destinationAccount : nil
+            )
+            context.insert(tx)
+            applyBalanceEffect(
+                amount: sanitizedAmount,
+                kind: spec.kind,
+                account: spec.account,
+                destinationAccount: spec.destinationAccount,
+                multiplier: 1
+            )
+            inserted.append(tx)
+        }
+
+        try saveOrRollback(context)
+        return inserted
     }
 
     static func updateTransaction(
@@ -61,8 +141,21 @@ enum LedgerOperations {
         note: String? = nil,
         account: Account?? = nil,
         destinationAccount: Account?? = nil
-    ) {
-        // Reverse previous balance impact first
+    ) throws {
+        let nextAmount = amount ?? tx.amount
+        let nextKind = kind ?? tx.kind
+        let nextAccount = account ?? tx.account
+        let nextDestination = nextKind == .transfer ? (destinationAccount ?? tx.destinationAccount) : nil
+
+        // Validate BEFORE reversing or applying any balance changes
+        try validateTransaction(
+            amount: nextAmount,
+            kind: nextKind,
+            account: nextAccount,
+            destinationAccount: nextDestination
+        )
+
+        // Reverse previous balance impact
         applyBalanceEffect(
             amount: tx.amount,
             kind: tx.kind,
@@ -72,14 +165,13 @@ enum LedgerOperations {
         )
 
         if let title { tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let amount { tx.amount = abs(amount) }
-        if let kind { tx.kind = kind }
+        tx.amount = abs(nextAmount)
+        tx.kind = nextKind
         if let category { tx.category = category }
         if let date { tx.date = date }
         if let note { tx.note = note.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let account { tx.account = account }
-        if let destinationAccount { tx.destinationAccount = destinationAccount }
-        if tx.kind != .transfer { tx.destinationAccount = nil }
+        tx.account = nextAccount
+        tx.destinationAccount = nextDestination
 
         // Apply new balance impact
         applyBalanceEffect(
@@ -89,10 +181,11 @@ enum LedgerOperations {
             destinationAccount: tx.destinationAccount,
             multiplier: 1
         )
-        save(context)
+
+        try saveOrRollback(context)
     }
 
-    static func deleteTransaction(_ tx: Transaction, in context: ModelContext) {
+    static func deleteTransaction(_ tx: Transaction, in context: ModelContext) throws {
         applyBalanceEffect(
             amount: tx.amount,
             kind: tx.kind,
@@ -101,7 +194,7 @@ enum LedgerOperations {
             multiplier: -1
         )
         context.delete(tx)
-        save(context)
+        try saveOrRollback(context)
     }
 
     @discardableResult
@@ -114,7 +207,7 @@ enum LedgerOperations {
         isDefault: Bool,
         logoSlug: String? = nil,
         logoPlate: LogoPlate = .white
-    ) -> Account {
+    ) throws -> Account {
         let shouldBeDefault = isDefault || existingAccounts.isEmpty
         if shouldBeDefault {
             for acc in existingAccounts {
@@ -132,24 +225,28 @@ enum LedgerOperations {
             sortOrder: nextOrder
         )
         context.insert(account)
-        save(context)
+        try saveOrRollback(context)
         return account
     }
 
+    /// Updates an account. Pass `balance: nil` when the user did not edit the balance field so
+    /// concurrent live balance mutations (e.g. from AI logging) are preserved untouched.
     static func updateAccount(
         _ account: Account,
         allAccounts: [Account],
         in context: ModelContext,
         name: String,
         kind: AccountKind,
-        balance: Int,
+        balance: Int?,
         isDefault: Bool,
         logoSlug: String?,
         logoPlate: LogoPlate
-    ) {
+    ) throws {
         account.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         account.kind = kind
-        account.balance = balance
+        if let balance {
+            account.balance = balance
+        }
         account.logoSlug = logoSlug
         account.logoPlate = logoPlate
 
@@ -158,27 +255,26 @@ enum LedgerOperations {
                 acc.isDefault = (acc.id == account.id)
             }
         } else if account.isDefault {
-            // Keep at least one default account
             if let fallback = allAccounts.first(where: { $0.id != account.id }) {
                 account.isDefault = false
                 fallback.isDefault = true
             }
         }
-        save(context)
+        try saveOrRollback(context)
     }
 
     static func deleteAccount(
         _ account: Account,
         allAccounts: [Account],
         in context: ModelContext
-    ) {
-        guard allAccounts.count > 1 else { return }
+    ) throws {
+        guard allAccounts.count > 1 else { throw LedgerError.cannotDeleteLastAccount }
         let wasDefault = account.isDefault
         context.delete(account)
         if wasDefault, let next = allAccounts.first(where: { $0.id != account.id }) {
             next.isDefault = true
         }
-        save(context)
+        try saveOrRollback(context)
     }
 
     /// Ensures a new install always has at least one default Cash account ready for instant logging.
@@ -195,13 +291,13 @@ enum LedgerOperations {
             sortOrder: 0
         )
         context.insert(cash)
-        save(context)
+        try? saveOrRollback(context)
     }
 
-    /// Populates realistic sample accounts & transactions (mirroring the Luma Doop screens)
-    /// when requested from Settings -> Demo Data.
-    static func loadSampleData(in context: ModelContext) {
-        clearAllData(in: context)
+    /// Replaces local data with realistic sample Pakistani accounts & transactions.
+    /// Aborts cleanly if clearing existing data fails.
+    static func loadSampleData(in context: ModelContext) throws {
+        try clearAllData(in: context)
 
         let cash = Account(name: "Cash", kind: .cash, balance: 18_400, isDefault: true, sortOrder: 0)
         let meezan = Account(name: "Meezan Bank", kind: .bank, balance: 1_152_300, isDefault: false, sortOrder: 1)
@@ -226,16 +322,53 @@ enum LedgerOperations {
         ]
 
         samples.forEach { context.insert($0) }
-        save(context)
+        try saveOrRollback(context)
     }
 
-    static func clearAllData(in context: ModelContext) {
+    static func clearAllData(in context: ModelContext) throws {
         do {
             try context.delete(model: Transaction.self)
             try context.delete(model: Account.self)
-            save(context)
+            try saveOrRollback(context)
+        } catch let err as LedgerError {
+            throw err
         } catch {
+            context.rollback()
             logger.error("Failed clearing ledger data: \(error.localizedDescription, privacy: .public)")
+            throw LedgerError.persistenceFailed(error.localizedDescription)
+        }
+    }
+
+    /// Resets all data and recreates the default Cash account cleanly; aborts if clear fails.
+    static func resetToDefaultAccount(in context: ModelContext) throws {
+        try clearAllData(in: context)
+        let cash = Account(
+            name: "Cash",
+            kind: .cash,
+            balance: 0,
+            isDefault: true,
+            sortOrder: 0
+        )
+        context.insert(cash)
+        try saveOrRollback(context)
+    }
+
+    // MARK: - Validation & Persistence
+
+    private static func validateTransaction(
+        amount: Int,
+        kind: TransactionKind,
+        account: Account?,
+        destinationAccount: Account?
+    ) throws {
+        guard amount > 0 else { throw LedgerError.invalidAmount }
+        switch kind {
+        case .expense, .income:
+            guard account != nil else { throw LedgerError.missingAccount }
+        case .transfer:
+            guard let from = account, let to = destinationAccount, from.id != to.id else {
+                throw LedgerError.invalidTransferEndpoints
+            }
         }
     }
 
@@ -252,16 +385,19 @@ enum LedgerOperations {
         case .income:
             account?.balance += amount * multiplier
         case .transfer:
-            account?.balance -= amount * multiplier
-            destinationAccount?.balance += amount * multiplier
+            guard let from = account, let to = destinationAccount, from.id != to.id else { return }
+            from.balance -= amount * multiplier
+            to.balance += amount * multiplier
         }
     }
 
-    private static func save(_ context: ModelContext) {
+    private static func saveOrRollback(_ context: ModelContext) throws {
         do {
             try context.save()
         } catch {
-            logger.error("SwiftData save failed: \(error.localizedDescription, privacy: .public)")
+            context.rollback()
+            logger.error("SwiftData save failed (rolled back): \(error.localizedDescription, privacy: .public)")
+            throw LedgerError.persistenceFailed(error.localizedDescription)
         }
     }
 }

@@ -128,10 +128,14 @@ nonisolated enum LogoImageAnalyzer {
     }
 }
 
-/// Two-tier (memory + disk) persistent logo cache stored in `Library/Caches/LumaLogos/`.
+/// Two-tier (memory + disk) persistent logo cache.
+/// - Downloaded brand/bank logos live in `Library/Caches/LumaLogos/` and are cleared by "Clear Logo Cache".
+/// - User-selected custom account icons live durably in `Library/Application Support/LumaCustomIcons/`
+///   under unique `custom-<uuid>` slugs so they never collide with shared brand logos or get wiped by cache clearing.
 actor LogoCache {
     static let shared = LogoCache()
 
+    nonisolated static let customSlugPrefix = "custom-"
     private static let logger = Logger(subsystem: "com.luma.finance", category: "LogoCache")
 
     private struct DiskMetadata: Codable {
@@ -143,15 +147,25 @@ actor LogoCache {
 
     private var memoryCache: [String: CachedLogo] = [:]
     private let directoryURL: URL
+    private let customDirectoryURL: URL
 
-    init(directoryURL: URL? = nil) {
+    init(directoryURL: URL? = nil, customDirectoryURL: URL? = nil) {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
             let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
             self.directoryURL = caches.appendingPathComponent("LumaLogos", isDirectory: true)
         }
+        if let customDirectoryURL {
+            self.customDirectoryURL = customDirectoryURL
+        } else if let directoryURL {
+            self.customDirectoryURL = directoryURL.appendingPathComponent("CustomIcons", isDirectory: true)
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            self.customDirectoryURL = appSupport.appendingPathComponent("LumaCustomIcons", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: self.directoryURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.customDirectoryURL, withIntermediateDirectories: true)
     }
 
     /// Normalizes a merchant/bank name into a filesystem-safe cache slug.
@@ -163,7 +177,16 @@ actor LogoCache {
         let collapsed = String(allowed)
             .split(separator: "-", omittingEmptySubsequences: true)
             .joined(separator: "-")
-        return collapsed.isEmpty ? "unknown" : collapsed
+        let base = collapsed.isEmpty ? "unknown" : collapsed
+        // Prevent any brand name starting with "custom-" from colliding with durable user-icon namespace
+        if base.hasPrefix(customSlugPrefix) {
+            return "brand-\(base)"
+        }
+        return base
+    }
+
+    nonisolated static func isCustomSlug(_ slug: String) -> Bool {
+        slug.hasPrefix(customSlugPrefix)
     }
 
     enum LookupResult: Sendable {
@@ -184,7 +207,6 @@ actor LogoCache {
         }
 
         if meta.isMiss {
-            // Re-check misses after 7 days in case API keys were added later
             if Date.now.timeIntervalSince(meta.cachedAt) < 7 * 24 * 3600 {
                 return .recentMiss
             }
@@ -203,7 +225,8 @@ actor LogoCache {
 
     func store(_ logo: CachedLogo) {
         memoryCache[logo.slug] = logo
-        try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let dir = storageDirectory(for: logo.slug)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let meta = DiskMetadata(plate: logo.plate, source: logo.source, cachedAt: .now, isMiss: false)
         do {
@@ -215,7 +238,16 @@ actor LogoCache {
         }
     }
 
+    /// Saves a user-selected custom icon in durable Application Support storage under a unique slug.
+    func storeCustomIcon(pngData: Data, plate: LogoPlate) -> CachedLogo {
+        let slug = "\(Self.customSlugPrefix)\(UUID().uuidString.lowercased())"
+        let entry = CachedLogo(slug: slug, pngData: pngData, plate: plate, source: "custom")
+        store(entry)
+        return entry
+    }
+
     func storeMiss(slug: String) {
+        guard !Self.isCustomSlug(slug) else { return }
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         let meta = DiskMetadata(plate: .white, source: "miss", cachedAt: .now, isMiss: true)
         if let metaData = try? JSONEncoder().encode(meta) {
@@ -229,35 +261,46 @@ actor LogoCache {
         try? FileManager.default.removeItem(at: metadataURL(for: slug))
     }
 
+    /// Clears downloaded logos from the cache directory while preserving durable custom user icons.
     func clearAll() {
-        memoryCache.removeAll()
-        try? FileManager.default.removeItem(at: directoryURL)
+        memoryCache = memoryCache.filter { Self.isCustomSlug($0.key) }
+        if let files = try? FileManager.default.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent != customDirectoryURL.lastPathComponent {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
     }
 
     func stats() -> (count: Int, bytes: Int64) {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
-            includingPropertiesForKeys: [.fileSizeKey]
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey]
         ) else {
             return (0, 0)
         }
         var totalBytes: Int64 = 0
         var imageCount = 0
         for file in files {
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+            if values?.isDirectory == true { continue }
             if file.pathExtension == "png" { imageCount += 1 }
-            if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            if let size = values?.fileSize {
                 totalBytes += Int64(size)
             }
         }
         return (imageCount, totalBytes)
     }
 
+    private func storageDirectory(for slug: String) -> URL {
+        Self.isCustomSlug(slug) ? customDirectoryURL : directoryURL
+    }
+
     private func imageURL(for slug: String) -> URL {
-        directoryURL.appendingPathComponent("\(slug).png")
+        storageDirectory(for: slug).appendingPathComponent("\(slug).png")
     }
 
     private func metadataURL(for slug: String) -> URL {
-        directoryURL.appendingPathComponent("\(slug).json")
+        storageDirectory(for: slug).appendingPathComponent("\(slug).json")
     }
 }
