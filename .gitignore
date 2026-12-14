@@ -1,0 +1,16 @@
+# Xcode & Swift
+.build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.xcuserstate
+xcuserdata/
+.DS_Store
+
+# Local secrets (never commit real API keys)
+Config/Secrets.xcconfig
+
+# Local agent skills metadata
+.agents/
+.claude/
+skills-lock.json
