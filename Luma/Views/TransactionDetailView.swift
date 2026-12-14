@@ -46,8 +46,10 @@ struct TransactionDetailView: View {
             Button("Delete Transaction", role: .destructive) {
                 do {
                     try LedgerOperations.deleteTransaction(transaction, in: modelContext)
+                    LumaHaptics.warning()
                     dismiss()
                 } catch {
+                    LumaHaptics.error()
                     ledgerError = error.localizedDescription
                 }
             }
@@ -239,7 +241,9 @@ struct TransactionDetailView: View {
                     Button {
                         do {
                             try LedgerOperations.updateTransaction(transaction, in: modelContext, account: .some(account))
+                            LumaHaptics.selection()
                         } catch {
+                            LumaHaptics.error()
                             ledgerError = error.localizedDescription
                         }
                     } label: {
@@ -297,7 +301,9 @@ struct TransactionDetailView: View {
                     Button {
                         do {
                             try LedgerOperations.updateTransaction(transaction, in: modelContext, category: category)
+                            LumaHaptics.selection()
                         } catch {
+                            LumaHaptics.error()
                             ledgerError = error.localizedDescription
                         }
                     } label: {
@@ -415,8 +421,10 @@ struct TransactionDetailView: View {
                 logoSlug: transaction.logoSlug,
                 logoPlate: transaction.logoPlate
             )
+            LumaHaptics.success()
             dismiss()
         } catch {
+            LumaHaptics.error()
             ledgerError = error.localizedDescription
         }
     }

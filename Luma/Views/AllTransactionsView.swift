@@ -97,7 +97,6 @@ struct AllTransactionsView: View {
             } label: {
                 LumaGlassPillLabel(title: selectedPeriod.pillLabel)
             }
-            .sensoryFeedback(.selection, trigger: selectedPeriod)
         }
         .padding(.top, 6)
         .padding(.horizontal, 16)
@@ -106,6 +105,7 @@ struct AllTransactionsView: View {
     @ViewBuilder
     private func periodMenuOption(_ period: TransactionPeriod, label: String) -> some View {
         Button {
+            LumaHaptics.selection()
             withAnimation(LumaMotion.snappy) {
                 selectedPeriod = period
             }
@@ -141,6 +141,7 @@ struct AllTransactionsView: View {
     private var flowCards: some View {
         VStack(spacing: 8) {
             Button {
+                LumaHaptics.selection()
                 withAnimation(LumaMotion.snappy) {
                     kindFilter = (kindFilter == .income) ? nil : .income
                 }
@@ -156,6 +157,7 @@ struct AllTransactionsView: View {
             .buttonStyle(LumaPressButtonStyle(pressedScale: 0.985))
 
             Button {
+                LumaHaptics.selection()
                 withAnimation(LumaMotion.snappy) {
                     kindFilter = (kindFilter == .expense) ? nil : .expense
                 }

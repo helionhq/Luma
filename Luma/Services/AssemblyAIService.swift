@@ -92,14 +92,14 @@ nonisolated struct AssemblyAIService: Sendable {
 
         struct TranscriptRequest: Encodable {
             let audio_url: String
-            let speech_model: String
+            let speech_models: [String]
             let language_detection: Bool
             let punctuate: Bool
             let format_text: Bool
         }
         let payload = TranscriptRequest(
             audio_url: audioURL,
-            speech_model: "universal-2",
+            speech_models: ["universal-2"],
             language_detection: true,
             punctuate: true,
             format_text: true

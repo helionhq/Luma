@@ -16,6 +16,7 @@ struct LumaSegmentedControl<Option: Identifiable & Hashable>: View {
                 let isSelected = selection == option
                 Button {
                     guard selection != option else { return }
+                    LumaHaptics.selection()
                     withAnimation(reduceMotion ? LumaMotion.reduced : LumaMotion.segment) {
                         selection = option
                     }
@@ -47,6 +48,5 @@ struct LumaSegmentedControl<Option: Identifiable & Hashable>: View {
         .padding(3)
         .frame(height: 40)
         .background(LumaColor.surface2, in: Capsule())
-        .sensoryFeedback(.selection, trigger: selection)
     }
 }

@@ -173,6 +173,44 @@ struct NebiusLLMServiceTests {
         #expect(comps.month == 12)
         #expect(comps.day == 11)
     }
+
+    @Test func `decodes agent tool calls and log_transaction arguments`() throws {
+        let responseJSON = """
+        {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                  {
+                    "id": "call_123",
+                    "type": "function",
+                    "function": {
+                      "name": "log_transaction",
+                      "arguments": "{\\"title\\":\\"KFC\\",\\"amount\\":1850,\\"kind\\":\\"expense\\",\\"category\\":\\"Food\\",\\"date_iso\\":\\"2026-12-14\\",\\"is_recognized_brand\\":true,\\"brand_domain\\":\\"kfc.com.pk\\"}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let step = try NebiusLLMService.decodeAgentStepResponse(Data(responseJSON.utf8))
+        #expect(step.toolCalls.count == 1)
+        let call = try #require(step.toolCalls.first)
+        #expect(call.name == "log_transaction")
+
+        let draft = try NebiusLLMService.decodeLogTransactionArguments(call.argumentsJSON)
+        #expect(draft.title == "KFC")
+        #expect(draft.amount == 1_850)
+        #expect(draft.kind == .expense)
+        #expect(draft.category == .food)
+        #expect(draft.isRecognizedBrand == true)
+        #expect(draft.brandDomain == "kfc.com.pk")
+    }
 }
 
 @Suite("On-Device Logo Cache")

@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -15,8 +17,10 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-ipa:
     runs-on: macos-26-intel
+    outputs:
+      release_tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,22 +47,6 @@ jobs:
           LUMA_EXA_API_KEY = ${LUMA_EXA_API_KEY}
           LUMA_CONTEXTDEV_API_KEY = ${LUMA_CONTEXTDEV_API_KEY}
           EOF
-
-      - name: Install XcodeGen and generate Xcode project
-        run: |
-          brew install xcodegen
-          xcodegen generate
-
-      - name: Run Swift Testing suite on iOS Simulator
-        run: |
-          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
-          if [ -n "$SIM_ID" ]; then
-            xcodebuild test \
-              -project Luma.xcodeproj \
-              -scheme Luma \
-              -destination "platform=iOS Simulator,id=$SIM_ID" \
-              CODE_SIGNING_ALLOWED=NO
-          fi
 
       - name: Build unsigned Luma.app for iOS Device
         run: |
@@ -92,15 +80,56 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Upload Luma.ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luma-IPA
+          path: Luma.ipa
+          retention-days: 30
+
+  test:
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+
+      - name: Run Swift Testing suite on iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
+          if [ -n "$SIM_ID" ]; then
+            xcodebuild test \
+              -project Luma.xcodeproj \
+              -scheme Luma \
+              -destination "platform=iOS Simulator,id=$SIM_ID" \
+              CODE_SIGNING_ALLOWED=NO
+          fi
+
+  release:
+    if: github.event_name != 'pull_request'
+    needs: [build-ipa, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built Luma.ipa artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Luma-IPA
+
       - name: Create or update GitHub Release with Luma.ipa
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.build-ipa.outputs.release_tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Luma.ipa --clobber
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" Luma.ipa --repo "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "$TAG" Luma.ipa \
+              --repo "${GITHUB_REPOSITORY}" \
               --title "Luma ${TAG}" \
               --target "${GITHUB_SHA}" \
               --notes "Unsigned iOS 26+ build ready for Sideloadly.
@@ -108,12 +137,5 @@ jobs:
           ### Install on iPhone (Windows + Sideloadly)
           1. Download **Luma.ipa** below.
           2. Drag **Luma.ipa** into Sideloadly, connect your iPhone, and click **Start**.
-          3. On your iPhone, open **Luma → Accounts (wallet icon) → Settings (gear icon)** to paste your API keys into Keychain."
+          3. On your iPhone, open **Luma -> Accounts (wallet icon) -> Settings (gear icon)** to paste your API keys into Keychain."
           fi
-
-      - name: Upload Luma.ipa workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Luma-${{ steps.meta.outputs.tag }}
-          path: Luma.ipa
-          retention-days: 30

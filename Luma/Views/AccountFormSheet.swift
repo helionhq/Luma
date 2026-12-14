@@ -154,8 +154,10 @@ struct AccountFormSheet: View {
                 if let editingAccount {
                     do {
                         try LedgerOperations.deleteAccount(editingAccount, allAccounts: allAccounts, in: modelContext)
+                        LumaHaptics.warning()
                         dismiss()
                     } catch {
+                        LumaHaptics.error()
                         saveError = error.localizedDescription
                     }
                 }
@@ -442,8 +444,10 @@ struct AccountFormSheet: View {
                     logoPlate: logoPlate
                 )
             }
+            LumaHaptics.success()
             dismiss()
         } catch {
+            LumaHaptics.error()
             saveError = error.localizedDescription
         }
     }
