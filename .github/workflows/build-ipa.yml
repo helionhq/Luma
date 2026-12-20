@@ -16,11 +16,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-ipa:
     runs-on: macos-26-intel
-    outputs:
-      release_tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,19 +58,24 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -quiet \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
       - name: Package unsigned Luma.ipa for Sideloadly
         run: |
+          rm -rf dist Luma.ipa
           mkdir -p dist/Payload
           cp -R build/Build/Products/Release-iphoneos/Luma.app dist/Payload/Luma.app
           (cd dist && zip -qry ../Luma.ipa Payload)
           ls -lh Luma.ipa
 
       - name: Determine release tag
+        if: github.event_name != 'pull_request'
         id: meta
         run: |
           if [ -n "${{ inputs.release_tag }}" ]; then
@@ -80,50 +87,11 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Luma.ipa workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Luma-IPA
-          path: Luma.ipa
-          retention-days: 30
-
-  test:
-    runs-on: macos-26-intel
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Select Xcode 26
-        run: |
-          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
-          echo "Using $XCODE_APP"
-          sudo xcode-select -s "$XCODE_APP"
-
-      - name: Run Swift Testing suite on iOS Simulator
-        run: |
-          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
-          if [ -n "$SIM_ID" ]; then
-            xcodebuild test \
-              -project Luma.xcodeproj \
-              -scheme Luma \
-              -destination "platform=iOS Simulator,id=$SIM_ID" \
-              CODE_SIGNING_ALLOWED=NO
-          fi
-
-  release:
-    if: github.event_name != 'pull_request'
-    needs: [build-ipa, test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download built Luma.ipa artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: Luma-IPA
-
       - name: Create or update GitHub Release with Luma.ipa
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build-ipa.outputs.release_tag }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "$TAG" Luma.ipa --repo "${GITHUB_REPOSITORY}" --clobber
@@ -139,3 +107,59 @@ jobs:
           2. Drag **Luma.ipa** into Sideloadly, connect your iPhone, and click **Start**.
           3. On your iPhone, open **Luma -> Accounts (wallet icon) -> Settings (gear icon)** to paste your API keys into Keychain."
           fi
+
+      - name: Upload Luma.ipa workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Luma-IPA
+          path: Luma.ipa
+          compression-level: 0
+          retention-days: 30
+
+  test:
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        id: xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+          XCODE_VER=$(xcodebuild -version | tr '\n' '-' | tr ' ' '_')
+          echo "version=${XCODE_VER}" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+
+      - name: Restore Simulator DerivedData cache
+        uses: actions/cache@v4
+        with:
+          path: build-sim
+          key: ${{ runner.os }}-ios-sim-${{ steps.xcode.outputs.version }}-${{ hashFiles('Luma.xcodeproj/project.pbxproj', 'Luma/**/*.swift', 'LumaTests/**/*.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-ios-sim-${{ steps.xcode.outputs.version }}-
+
+      - name: Run Swift Testing suite on iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c "import sys,json; devs=[d for r in json.load(sys.stdin)['devices'].values() for d in r if d.get('isAvailable') and 'iPhone' in d.get('name','')]; print(devs[-1]['udid'] if devs else '')")
+          if [ -z "$SIM_ID" ]; then
+            echo "No available iPhone simulator found"
+            exit 1
+          fi
+
+          # Pre-boot the simulator in parallel while Xcode compiles tests
+          (xcrun simctl boot "$SIM_ID" >/dev/null 2>&1 || true) &
+
+          xcodebuild test \
+            -project Luma.xcodeproj \
+            -scheme Luma \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath build-sim \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            -quiet \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            CODE_SIGNING_ALLOWED=NO

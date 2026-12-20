@@ -833,16 +833,28 @@ nonisolated enum AccountMatcher {
             }
         }
 
-        // Tier 3: Direct full-name / substring match on the actual query BEFORE trying aliases
+        // Tier 3: Direct full-name / token match on the actual query BEFORE trying aliases.
+        // Short queries/names (<= 3 chars, e.g. "SP", "EP", "HBL") must match whole word tokens,
+        // never arbitrary substrings inside longer words like "Spending Cash".
         if normalizedQuery.count >= 2 {
+            let queryTokens = wordTokens(raw)
             let directIndices = accountNames.indices.filter { idx in
                 let accLower = accountNames[idx].lowercased()
                 let accKey = alphanumericKey(accLower)
+                let accTokens = wordTokens(accLower)
                 guard accKey.count >= 2 else { return false }
-                return accLower.contains(raw)
-                    || raw.contains(accLower)
-                    || accKey.contains(normalizedQuery)
-                    || normalizedQuery.contains(accKey)
+
+                if normalizedQuery.count <= 3 {
+                    return accTokens.contains(normalizedQuery)
+                }
+
+                if accLower.contains(raw) || accKey.contains(normalizedQuery) {
+                    return true
+                }
+                if accKey.count >= 4 {
+                    return raw.contains(accLower) || normalizedQuery.contains(accKey)
+                }
+                return queryTokens.contains(accKey)
             }
             if let decided = resolveSingleOrAmbiguous(directIndices, names: accountNames) {
                 return decided
@@ -886,9 +898,24 @@ nonisolated enum AccountMatcher {
     }
 
     private static func wordTokens(_ text: String) -> Set<String> {
-        let parts = text.lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+        let whitespaceWords = text.lowercased()
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
             .filter { !$0.isEmpty }
-        return Set(parts)
+        var tokens: Set<String> = []
+        for word in whitespaceWords {
+            // Preserve punctuation-separated initials within a word (e.g. "H.B.L." -> "hbl")
+            let collapsed = alphanumericKey(word)
+            if !collapsed.isEmpty {
+                tokens.insert(collapsed)
+            }
+            // Also include hyphen/slash-separated parts (e.g. "HBL-Savings" -> "hbl", "savings")
+            for sub in word.components(separatedBy: CharacterSet(charactersIn: "-_/|")) {
+                let subKey = alphanumericKey(sub)
+                if subKey.count >= 2 {
+                    tokens.insert(subKey)
+                }
+            }
+        }
+        return tokens
     }
 }
