@@ -99,8 +99,11 @@ enum LedgerOperations {
         var inserted: [Transaction] = []
         inserted.reserveCapacity(specs.count)
 
-        for spec in specs {
-            let sanitizedAmount = abs(spec.amount)
+        let baseTime = Date.now
+        for (offset, spec) in specs.enumerated() {
+            let sanitizedAmount = spec.amount == Int.min ? Int.max : abs(spec.amount)
+            // Preserve ordering across a multi-entry batch so top-to-bottom order is deterministic
+            let createdAt = baseTime.addingTimeInterval(Double(specs.count - 1 - offset) * 0.001)
             let tx = Transaction(
                 title: spec.title.trimmingCharacters(in: .whitespacesAndNewlines),
                 amount: sanitizedAmount,
@@ -113,7 +116,8 @@ enum LedgerOperations {
                 logoSlug: spec.logoSlug,
                 logoPlate: spec.logoPlate,
                 account: spec.account,
-                destinationAccount: spec.kind == .transfer ? spec.destinationAccount : nil
+                destinationAccount: spec.kind == .transfer ? spec.destinationAccount : nil,
+                createdAt: createdAt
             )
             context.insert(tx)
             applyBalanceEffect(
@@ -379,15 +383,26 @@ enum LedgerOperations {
         destinationAccount: Account?,
         multiplier: Int
     ) {
+        let (delta, mulOverflow) = amount.multipliedReportingOverflow(by: multiplier)
+        guard !mulOverflow else { return }
+
         switch kind {
         case .expense:
-            account?.balance -= amount * multiplier
+            if let account {
+                let (next, overflow) = account.balance.subtractingReportingOverflow(delta)
+                account.balance = overflow ? (delta >= 0 ? Int.min : Int.max) : next
+            }
         case .income:
-            account?.balance += amount * multiplier
+            if let account {
+                let (next, overflow) = account.balance.addingReportingOverflow(delta)
+                account.balance = overflow ? (delta >= 0 ? Int.max : Int.min) : next
+            }
         case .transfer:
             guard let from = account, let to = destinationAccount, from.id != to.id else { return }
-            from.balance -= amount * multiplier
-            to.balance += amount * multiplier
+            let (nextFrom, fromOverflow) = from.balance.subtractingReportingOverflow(delta)
+            from.balance = fromOverflow ? (delta >= 0 ? Int.min : Int.max) : nextFrom
+            let (nextTo, toOverflow) = to.balance.addingReportingOverflow(delta)
+            to.balance = toOverflow ? (delta >= 0 ? Int.max : Int.min) : nextTo
         }
     }
 

@@ -1,14 +1,16 @@
 import SwiftUI
 
 /// Single transaction row matching Doop's `TxRow` component, including the
-/// mint-sky-blush arrival wash & diagonal sweep when newly logged by Luma.
+/// luminous multi-entry prismatic arrival wash, leading accent edge, and diagonal light wave
+/// when newly logged by Luma.
 struct TransactionRowView: View {
     let transaction: Transaction
     var showDivider: Bool = true
     var isNewlyLogged: Bool = false
+    var arrivalIndex: Int = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shimmerPhase: CGFloat = -1.0
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 12) {
@@ -45,7 +47,36 @@ struct TransactionRowView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .frame(minHeight: 64)
-        .background(rowBackground)
+        .background {
+            ZStack {
+                LumaColor.surface
+                if isNewlyLogged {
+                    NewEntryAuraBackground(
+                        arrivalIndex: arrivalIndex,
+                        reduceMotion: reduceMotion,
+                        isDarkMode: colorScheme == .dark
+                    )
+                    .transition(.opacity)
+                }
+            }
+        }
+        .overlay(alignment: .leading) {
+            if isNewlyLogged {
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [LumaColor.glowMint, LumaColor.glowSky, LumaColor.glowBlush],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 3)
+                    .padding(.vertical, 11)
+                    .padding(.leading, 4)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
         .overlay(alignment: .bottom) {
             if showDivider {
                 Rectangle()
@@ -55,51 +86,66 @@ struct TransactionRowView: View {
             }
         }
         .clipped()
-        .lumaArrival(isNewlyLogged: isNewlyLogged)
-        .onAppear {
-            guard isNewlyLogged, !reduceMotion else { return }
-            shimmerPhase = -1.0
-            withAnimation(.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 2.2).repeatCount(2, autoreverses: false)) {
-                shimmerPhase = 1.4
-            }
-        }
+        .animation(.easeOut(duration: 0.55), value: isNewlyLogged)
+        .lumaArrival(isNewlyLogged: isNewlyLogged, arrivalIndex: arrivalIndex)
     }
+}
 
-    @ViewBuilder
-    private var rowBackground: some View {
-        if isNewlyLogged {
-            ZStack {
-                LumaColor.surface
-                LinearGradient(
-                    colors: [
-                        LumaColor.glowMint.opacity(0.13),
-                        LumaColor.glowSky.opacity(0.13),
-                        LumaColor.glowBlush.opacity(0.13)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+/// Cohesive prismatic glow wash and diagonal shimmer sweep that cascades across
+/// all simultaneously newly-logged transactions as one synchronized light wave.
+private struct NewEntryAuraBackground: View {
+    let arrivalIndex: Int
+    let reduceMotion: Bool
+    let isDarkMode: Bool
 
-                if !reduceMotion {
+    var body: some View {
+        let washOpacity: Double = isDarkMode ? 0.17 : 0.14
+        ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: LumaColor.glowMint.opacity(washOpacity), location: 0.0),
+                    .init(color: LumaColor.glowSky.opacity(washOpacity * 0.95), location: 0.38),
+                    .init(color: LumaColor.glowBlush.opacity(washOpacity * 0.90), location: 0.74),
+                    .init(color: LumaColor.glowSun.opacity(washOpacity * 0.70), location: 1.0)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            if !reduceMotion {
+                TimelineView(.animation) { context in
+                    let period: Double = 1.9
+                    let phaseOffset = Double(min(arrivalIndex, 6)) * 0.14
+                    let raw = (context.date.timeIntervalSinceReferenceDate - phaseOffset)
+                        .truncatingRemainder(dividingBy: period)
+                    let normalized = (raw < 0 ? raw + period : raw) / period
+                    // Ease-out sweep across the row with a gentle pause between passes
+                    let sweepFraction = min(1.0, normalized / 0.78)
+                    let eased = 1.0 - pow(1.0 - sweepFraction, 2.4)
+                    let offsetRatio = -0.65 + eased * 2.3
+
                     GeometryReader { geo in
+                        let beamWidth = max(48, geo.size.width * 0.42)
                         LinearGradient(
-                            colors: [
-                                .clear,
-                                LumaColor.surface.opacity(0.75),
-                                .clear
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: Color.white.opacity(isDarkMode ? 0.12 : 0.58), location: 0.5),
+                                .init(color: .clear, location: 1.0)
                             ],
-                            startPoint: .leading,
-                            endPoint: .trailing
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
-                        .frame(width: geo.size.width * 0.45)
-                        .offset(x: shimmerPhase * geo.size.width)
+                        .frame(width: beamWidth, height: geo.size.height * 1.8)
+                        .rotationEffect(.degrees(14))
+                        .position(
+                            x: offsetRatio * geo.size.width,
+                            y: geo.size.height * 0.5
+                        )
                     }
-                    .allowsHitTesting(false)
                 }
             }
-        } else {
-            LumaColor.surface
         }
+        .allowsHitTesting(false)
     }
 }
 

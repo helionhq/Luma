@@ -2,12 +2,14 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Bottom Liquid Glass AI Logging Composer matching Doop's `Composer` component
-/// across `idle`, `typing`, `recording`, and glowing `working` states.
+/// Bottom Liquid Glass AI Logging Composer across `idle`, `typing`,
+/// ChatGPT-inspired `recording`, and glowing `working` states.
 struct ComposerBarView: View {
     @Bindable var orchestrator: LumaAIOrchestrator
     let onSubmitText: () -> Void
-    let onToggleVoice: () -> Void
+    let onStartVoice: () -> Void
+    let onStopAndTranscribe: () -> Void
+    let onStopAndSend: () -> Void
     let onReceiptPicked: (Data) -> Void
 
     @FocusState private var isTextFieldFocused: Bool
@@ -21,16 +23,20 @@ struct ComposerBarView: View {
         isTextFieldFocused || !orchestrator.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var isBusyOrRecording: Bool {
+        orchestrator.isWorking || orchestrator.isRecording || orchestrator.isStartingRecording
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: orchestrator.isRecording ? 10 : 0) {
             leadingControl
             centerContent
             trailingControl
         }
-        .padding(.horizontal, 4)
-        .frame(height: 48)
+        .padding(.horizontal, orchestrator.isRecording ? 7 : 6)
+        .frame(height: 52)
         .glassEffect(.regular.interactive(), in: Capsule())
-        // Glow halo and border ring live inside background/overlay of the 48pt capsule
+        // Glow halo and border ring live inside background/overlay of the capsule
         // so they remain strictly bound to the composer and can never expand across the screen.
         .background {
             if orchestrator.isWorking {
@@ -42,10 +48,6 @@ struct ComposerBarView: View {
             if orchestrator.isWorking {
                 WorkingGlowRing(reduceMotion: reduceMotion)
                     .allowsHitTesting(false)
-            } else if orchestrator.isRecording {
-                Capsule()
-                    .strokeBorder(LumaColor.spend.opacity(0.65), lineWidth: 1.5)
-                    .allowsHitTesting(false)
             }
         }
         .contentShape(Capsule())
@@ -53,12 +55,14 @@ struct ComposerBarView: View {
             if orchestrator.isWorking {
                 LumaHaptics.buttonTap()
                 orchestrator.cancelActiveWork()
-            } else if !orchestrator.isRecording {
+            } else if !orchestrator.isRecording && !orchestrator.isStartingRecording {
                 LumaHaptics.buttonTap()
                 isTextFieldFocused = true
             }
         }
-        .padding(.horizontal, 20)
+        .animation(reduceMotion ? LumaMotion.reduced : LumaMotion.snappy, value: orchestrator.isRecording)
+        .animation(reduceMotion ? LumaMotion.reduced : LumaMotion.snappy, value: orchestrator.isWorking)
+        .padding(.horizontal, 18)
         .padding(.vertical, 8)
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
         .fullScreenCover(isPresented: $showCameraPicker) {
@@ -81,8 +85,17 @@ struct ComposerBarView: View {
                 isTextFieldFocused = false
             }
         }
+        .onChange(of: orchestrator.isRecording) { _, recording in
+            if recording {
+                isTextFieldFocused = false
+            }
+        }
+        .onChange(of: orchestrator.focusInputRequestCount) { _, _ in
+            guard !isBusyOrRecording else { return }
+            isTextFieldFocused = true
+        }
         .onChange(of: isTextFieldFocused) { _, focused in
-            if focused && !orchestrator.isWorking && !orchestrator.isRecording {
+            if focused && !isBusyOrRecording {
                 orchestrator.phase = .typing
             } else if !focused && orchestrator.phase == .typing && orchestrator.inputText.isEmpty {
                 orchestrator.phase = .idle
@@ -95,20 +108,22 @@ struct ComposerBarView: View {
     @ViewBuilder
     private var leadingControl: some View {
         if orchestrator.isWorking {
-            Color.clear.frame(width: 40, height: 40)
+            Color.clear.frame(width: 38, height: 38)
         } else if orchestrator.isRecording {
             Button {
-                orchestrator.cancelActiveWork()
                 LumaHaptics.buttonTap()
+                orchestrator.cancelActiveWork()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(LumaColor.ink2)
-                    .frame(width: 40, height: 40)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(LumaColor.ink)
+                    .frame(width: 38, height: 38)
+                    .background(recordingSecondaryButtonFill, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel("Cancel recording")
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
+            .accessibilityLabel("Cancel dictation")
         } else {
             Menu {
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -149,14 +164,15 @@ struct ComposerBarView: View {
                 .accessibilityLabel("\(status). Tap to cancel.")
 
         case .recording:
-            HStack(spacing: 10) {
-                LiveAudioBars(power: orchestrator.recorder.normalizedPower)
-                Text(formatDuration(orchestrator.recorder.elapsedSeconds))
-                    .font(.system(size: 15, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(LumaColor.ink)
-            }
+            ChatGPTWaveformView(
+                samples: orchestrator.recorder.waveformSamples,
+                livePower: orchestrator.recorder.normalizedPower,
+                reduceMotion: reduceMotion
+            )
             .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .transition(.opacity)
+            .accessibilityLabel("Recording audio, \(formatDuration(orchestrator.recorder.elapsedSeconds))")
 
         case .idle, .typing:
             ZStack {
@@ -196,21 +212,38 @@ struct ComposerBarView: View {
     @ViewBuilder
     private var trailingControl: some View {
         if orchestrator.isWorking {
-            Color.clear.frame(width: 40, height: 40)
+            Color.clear.frame(width: 38, height: 38)
         } else if orchestrator.isRecording {
-            Button {
-                onToggleVoice()
-                LumaHaptics.recordingStop()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(LumaColor.spend, in: Circle())
-                    .padding(3)
+            HStack(spacing: 8) {
+                Button {
+                    LumaHaptics.recordingStop()
+                    onStopAndTranscribe()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(LumaColor.ink)
+                        .frame(width: 38, height: 38)
+                        .background(recordingSecondaryButtonFill, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("Stop and transcribe into text box")
+
+                Button {
+                    LumaHaptics.recordingStop()
+                    onStopAndSend()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(LumaColor.accentBlue, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("Finish dictation and send")
             }
-            .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel("Finish recording and log")
+            .transition(.scale(scale: 0.92).combined(with: .opacity))
         } else if isTypingMode && !orchestrator.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button {
                 LumaHaptics.buttonTap()
@@ -220,18 +253,19 @@ struct ComposerBarView: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(LumaColor.surface)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(LumaColor.ink, in: Circle())
-                    .padding(3)
+                    .padding(2)
             }
             .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
             .transition(.scale(scale: 0.92).combined(with: .opacity))
-            .accessibilityLabel("Log transaction")
+            .accessibilityLabel("Send")
         } else {
             Button {
+                guard !orchestrator.isStartingRecording else { return }
                 LumaHaptics.recordingStart()
                 isTextFieldFocused = false
-                onToggleVoice()
+                onStartVoice()
             } label: {
                 Image(systemName: "mic")
                     .font(.system(size: 19, weight: .regular))
@@ -240,13 +274,101 @@ struct ComposerBarView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(LumaPressButtonStyle(pressedScale: 0.90))
+            .disabled(orchestrator.isStartingRecording)
             .accessibilityLabel("Dictate transaction")
         }
+    }
+
+    private var recordingSecondaryButtonFill: Color {
+        Color(
+            light: UIColor(white: 0, alpha: 0.08),
+            dark: UIColor(white: 1, alpha: 0.14)
+        )
     }
 
     private func formatDuration(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+// MARK: - ChatGPT-Inspired Live Dictation Waveform
+
+/// Smooth right-to-left scrolling dotted audio waveform matching ChatGPT's dictation composer:
+/// quiet moments sit as delicate evenly-spaced dots while speech rises into crisp vertical pills,
+/// fading gracefully along the leading edge.
+private struct ChatGPTWaveformView: View {
+    let samples: [Float]
+    let livePower: Float
+    let reduceMotion: Bool
+
+    var body: some View {
+        if reduceMotion {
+            HStack(spacing: 4) {
+                let multipliers: [CGFloat] = [0.35, 0.65, 1.0, 0.72, 0.42]
+                ForEach(0..<multipliers.count, id: \.self) { idx in
+                    let clampedPower = CGFloat(livePower.isFinite ? max(0, min(1, livePower)) : 0)
+                    let height = 3.0 + clampedPower * multipliers[idx] * 18.0
+                    Capsule()
+                        .fill(LumaColor.ink.opacity(0.45 + 0.45 * clampedPower))
+                        .frame(width: 3, height: height)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            Canvas { context, size in
+                guard size.width > 4, size.height > 4 else { return }
+
+                let barWidth: CGFloat = 2.6
+                let barSpacing: CGFloat = 3.6
+                let pitch = barWidth + barSpacing
+                let slotCount = max(1, Int((size.width + barSpacing) / pitch))
+                let totalWidth = CGFloat(slotCount) * pitch - barSpacing
+                let startX = size.width - totalWidth
+                let centerY = size.height * 0.5
+                let minBarHeight: CGFloat = barWidth // quiet moments form clean dots
+                let maxBarHeight = max(minBarHeight + 2, size.height - 4)
+
+                let tailSamples = samples.suffix(slotCount)
+                let leadingEmptySlots = max(0, slotCount - tailSamples.count)
+
+                for slot in 0..<slotCount {
+                    let level: CGFloat
+                    if slot < leadingEmptySlots {
+                        level = 0
+                    } else {
+                        let sampleIdx = tailSamples.index(tailSamples.startIndex, offsetBy: slot - leadingEmptySlots)
+                        let raw = tailSamples[sampleIdx]
+                        level = CGFloat(raw.isFinite ? max(0, min(1, raw)) : 0)
+                    }
+
+                    let x = startX + CGFloat(slot) * pitch
+                    let barHeight = minBarHeight + level * (maxBarHeight - minBarHeight)
+                    let rect = CGRect(
+                        x: x,
+                        y: centerY - barHeight * 0.5,
+                        width: barWidth,
+                        height: barHeight
+                    )
+                    let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
+                    let opacity = 0.34 + 0.60 * min(1.0, level * 1.35)
+                    context.fill(path, with: .color(LumaColor.ink.opacity(opacity)))
+                }
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black.opacity(0.55), location: 0.08),
+                        .init(color: .black, location: 0.18),
+                        .init(color: .black, location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -327,32 +449,13 @@ private struct WorkingShimmerText: View {
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
-                            .frame(width: geo.size.width * 0.55)
+                            .frame(width: max(0, geo.size.width * 0.55))
                             .offset(x: offsetFraction * geo.size.width)
                         }
                         .mask(base)
                     }
             }
         }
-    }
-}
-
-/// Subtle 5-bar voice level indicator reacting smoothly to real microphone metering.
-private struct LiveAudioBars: View {
-    let power: Float
-    private let multipliers: [CGFloat] = [0.45, 0.80, 1.0, 0.72, 0.50]
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<multipliers.count, id: \.self) { idx in
-                let level = max(0.18, CGFloat(power) * multipliers[idx])
-                Capsule()
-                    .fill(LumaColor.spend)
-                    .frame(width: 3, height: 6 + level * 16)
-                    .animation(.spring(duration: 0.14, bounce: 0), value: power)
-            }
-        }
-        .frame(height: 22)
     }
 }
 
@@ -388,11 +491,18 @@ private struct ReceiptCameraPicker: UIViewControllerRepresentable {
             _ picker: UIImagePickerController,
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            if let image = info[.originalImage] as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.85) {
-                onCapture(data)
-            }
+            let capturedImage = info[.originalImage] as? UIImage
             dismiss()
+            guard let capturedImage else { return }
+            let callback = onCapture
+            Task {
+                let jpeg = await Task.detached(priority: .userInitiated) {
+                    NebiusLLMService.prepareVisionJPEGData(from: capturedImage)
+                }.value
+                if let jpeg {
+                    callback(jpeg)
+                }
+            }
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {

@@ -24,6 +24,8 @@ enum LumaColor {
         dark: UIColor(red: 255 / 255, green: 69 / 255, blue: 58 / 255, alpha: 0.16)
     )
 
+    static let accentBlue = Color(light: 0x007AFF, dark: 0x0A84FF)
+
     // AI glow stops (identical across light and dark)
     static let glowMint = Color(hex: 0x5BE3A8)
     static let glowSky = Color(hex: 0x7DB4FF)

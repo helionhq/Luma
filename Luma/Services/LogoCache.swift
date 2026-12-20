@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import UIKit
 import os
 
@@ -14,21 +15,74 @@ nonisolated struct CachedLogo: Sendable {
 /// Pure image processing helpers: normalizes logos to crisp <=256px PNGs and classifies
 /// whether the logo should render edge-to-edge (`cover`), on a `white` plate, or on a `black` plate.
 nonisolated enum LogoImageAnalyzer {
+    private enum DownsampleResult {
+        case image(CGImage)
+        case tooSmall
+        case unsupported
+    }
+
     static func processAndClassify(imageData: Data) -> (pngData: Data, plate: LogoPlate)? {
-        guard let image = UIImage(data: imageData),
-              let cgImage = image.cgImage else {
+        guard !imageData.isEmpty else { return nil }
+
+        // Check original pixel dimensions BEFORE downsampling so valid wide/tall logos
+        // (e.g. 512x32 wordmarks) pass while tiny 1px-23px tracking pixels are rejected,
+        // without decompressing huge 48MP photos full-size into RAM.
+        let image: UIImage
+        let cgImage: CGImage
+        switch downsampleValidatedCGImage(from: imageData, maxDimension: 256, minOriginalEdge: 24) {
+        case .image(let inspected):
+            cgImage = inspected
+            image = UIImage(cgImage: inspected)
+        case .tooSmall:
             return nil
+        case .unsupported:
+            guard let fallbackImage = UIImage(data: imageData),
+                  let fallbackCG = fallbackImage.cgImage,
+                  fallbackCG.width >= 24,
+                  fallbackCG.height >= 24 else {
+                return nil
+            }
+            let resized = resizeIfNeeded(fallbackImage, maxDimension: 256)
+            guard let resizedCG = resized.cgImage else { return nil }
+            image = resized
+            cgImage = resizedCG
         }
 
-        let width = cgImage.width
-        let height = cgImage.height
-        // Reject tiny/broken 1px tracking pixels or corrupt images
-        guard width >= 24, height >= 24 else { return nil }
+        guard cgImage.width >= 1, cgImage.height >= 1 else { return nil }
 
         let plate = detectPlate(for: cgImage)
-        let normalized = resizeIfNeeded(image, maxDimension: 256)
-        guard let png = normalized.pngData(), !png.isEmpty else { return nil }
+        guard let png = image.pngData(), !png.isEmpty else { return nil }
         return (png, plate)
+    }
+
+    private static func downsampleValidatedCGImage(
+        from data: Data,
+        maxDimension: CGFloat,
+        minOriginalEdge: Int
+    ) -> DownsampleResult {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return .unsupported
+        }
+
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+           let origWidth = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
+           let origHeight = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue {
+            guard origWidth >= minOriginalEdge, origHeight >= minOriginalEdge else {
+                return .tooSmall
+            }
+        }
+
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension
+        ]
+        guard let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return .unsupported
+        }
+        return .image(cgThumb)
     }
 
     /// Inspects corner alpha & luminance plus foreground ink luminance to choose `.cover`, `.white`, or `.black`.
@@ -153,7 +207,8 @@ actor LogoCache {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
-            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.directoryURL = caches.appendingPathComponent("LumaLogos", isDirectory: true)
         }
         if let customDirectoryURL {
@@ -161,7 +216,8 @@ actor LogoCache {
         } else if let directoryURL {
             self.customDirectoryURL = directoryURL.appendingPathComponent("CustomIcons", isDirectory: true)
         } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.customDirectoryURL = appSupport.appendingPathComponent("LumaCustomIcons", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.directoryURL, withIntermediateDirectories: true)

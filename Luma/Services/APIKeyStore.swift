@@ -83,8 +83,8 @@ final class APIKeyStore {
         let savedReasoning = defaults.string(forKey: "luma.nebius.reasoning.v2")
             ?? defaults.string(forKey: "luma.nebius.reasoning")
 
-        self.nebiusModelID = (savedModel?.isEmpty == false) ? savedModel! : Self.defaultModelID
-        self.reasoningEffort = (savedReasoning?.isEmpty == false) ? savedReasoning! : Self.defaultReasoningEffort
+        self.nebiusModelID = (savedModel?.isEmpty == false ? savedModel : nil) ?? Self.defaultModelID
+        self.reasoningEffort = (savedReasoning?.isEmpty == false ? savedReasoning : nil) ?? Self.defaultReasoningEffort
         reloadFromStorage()
     }
 

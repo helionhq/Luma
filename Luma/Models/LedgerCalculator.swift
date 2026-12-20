@@ -22,7 +22,10 @@ nonisolated struct TransactionMetricsItem: Equatable, Sendable {
 /// Pure calculations over ledger values — kept decoupled from SwiftData for fast unit testing.
 nonisolated enum LedgerCalculator {
     static func totalBalance(accountBalances: [Int]) -> Int {
-        accountBalances.reduce(0, +)
+        accountBalances.reduce(0) { partial, next in
+            let (sum, overflow) = partial.addingReportingOverflow(next)
+            return overflow ? (next >= 0 ? Int.max : Int.min) : sum
+        }
     }
 
     static func flowSummary(
@@ -37,12 +40,15 @@ nonisolated enum LedgerCalculator {
         var moneyOutCount = 0
 
         for item in items where period.contains(item.date, reference: reference, calendar: calendar) {
+            let magnitude = item.amount == Int.min ? Int.max : abs(item.amount)
             switch item.kind {
             case .income:
-                moneyIn += abs(item.amount)
+                let (sum, overflow) = moneyIn.addingReportingOverflow(magnitude)
+                moneyIn = overflow ? Int.max : sum
                 moneyInCount += 1
             case .expense:
-                moneyOut += abs(item.amount)
+                let (sum, overflow) = moneyOut.addingReportingOverflow(magnitude)
+                moneyOut = overflow ? Int.max : sum
                 moneyOutCount += 1
             case .transfer:
                 // Internal transfers between own accounts do not alter net worth or total In/Out.

@@ -23,6 +23,24 @@ nonisolated enum AccountKind: String, Codable, CaseIterable, Identifiable, Senda
         case .cash: "banknote"
         }
     }
+
+    /// Best-effort fuzzy mapping from free-form LLM account kind strings.
+    static func fromLLM(_ raw: String?) -> AccountKind {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return .bank
+        }
+        if let exact = Self.allCases.first(where: { $0.rawValue.lowercased() == normalized }) {
+            return exact
+        }
+        if normalized.contains("cash") || normalized.contains("physical") || normalized.contains("hand") {
+            return .cash
+        }
+        if normalized.contains("wallet") || normalized.contains("mobile") || normalized.contains("digital") || normalized.contains("ewallet") {
+            return .mobileWallet
+        }
+        return .bank
+    }
 }
 
 /// Transaction direction/type matching the 3-segment control in New Transaction.
