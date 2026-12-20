@@ -1,18 +1,26 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import os
 
 @main
 struct LumaApp: App {
+    private static let logger = Logger(subsystem: "com.luma.finance", category: "App")
     let modelContainer: ModelContainer
 
     init() {
+        let schema = Schema([Account.self, Transaction.self])
+        let persistentConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
-            let schema = Schema([Account.self, Transaction.self])
-            let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-            self.modelContainer = try ModelContainer(for: schema, configurations: [config])
+            self.modelContainer = try ModelContainer(for: schema, configurations: [persistentConfig])
         } catch {
-            fatalError("Failed to initialize Luma SwiftData container: \(error)")
+            Self.logger.error("Persistent SwiftData store failed to open: \(error.localizedDescription, privacy: .public). Falling back to in-memory container.")
+            let fallbackConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+            do {
+                self.modelContainer = try ModelContainer(for: schema, configurations: [fallbackConfig])
+            } catch {
+                fatalError("Failed to initialize fallback Luma SwiftData container: \(error)")
+            }
         }
     }
 
@@ -86,7 +94,7 @@ private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let nav = trackedNavigationController else { return false }
-            return nav.viewControllers.count > 1
+            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
         }
     }
 }

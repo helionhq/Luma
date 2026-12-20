@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import UIKit
 import os
 
@@ -15,8 +16,20 @@ nonisolated struct CachedLogo: Sendable {
 /// whether the logo should render edge-to-edge (`cover`), on a `white` plate, or on a `black` plate.
 nonisolated enum LogoImageAnalyzer {
     static func processAndClassify(imageData: Data) -> (pngData: Data, plate: LogoPlate)? {
-        guard let image = UIImage(data: imageData),
-              let cgImage = image.cgImage else {
+        guard !imageData.isEmpty else { return nil }
+
+        // Use ImageIO thumbnail downsampling first so huge 48MP photos never decompress full-size into RAM
+        let image: UIImage
+        let cgImage: CGImage
+        if let downsampled = downsampleCGImage(from: imageData, maxDimension: 256) {
+            cgImage = downsampled
+            image = UIImage(cgImage: downsampled)
+        } else if let fallbackImage = UIImage(data: imageData), let fallbackCG = fallbackImage.cgImage {
+            let resized = resizeIfNeeded(fallbackImage, maxDimension: 256)
+            guard let resizedCG = resized.cgImage else { return nil }
+            image = resized
+            cgImage = resizedCG
+        } else {
             return nil
         }
 
@@ -26,9 +39,22 @@ nonisolated enum LogoImageAnalyzer {
         guard width >= 24, height >= 24 else { return nil }
 
         let plate = detectPlate(for: cgImage)
-        let normalized = resizeIfNeeded(image, maxDimension: 256)
-        guard let png = normalized.pngData(), !png.isEmpty else { return nil }
+        guard let png = image.pngData(), !png.isEmpty else { return nil }
         return (png, plate)
+    }
+
+    private static func downsampleCGImage(from data: Data, maxDimension: CGFloat) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 
     /// Inspects corner alpha & luminance plus foreground ink luminance to choose `.cover`, `.white`, or `.black`.
@@ -153,7 +179,8 @@ actor LogoCache {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
-            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.directoryURL = caches.appendingPathComponent("LumaLogos", isDirectory: true)
         }
         if let customDirectoryURL {
@@ -161,7 +188,8 @@ actor LogoCache {
         } else if let directoryURL {
             self.customDirectoryURL = directoryURL.appendingPathComponent("CustomIcons", isDirectory: true)
         } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
             self.customDirectoryURL = appSupport.appendingPathComponent("LumaCustomIcons", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.directoryURL, withIntermediateDirectories: true)

@@ -198,12 +198,14 @@ struct HomeView: View {
                             TransactionRowView(
                                 transaction: tx,
                                 showDivider: index < recentTransactions.count - 1,
-                                isNewlyLogged: orchestrator.newlyLoggedTransactionIDs.contains(tx.id)
+                                isNewlyLogged: orchestrator.newlyLoggedTransactionIDs.contains(tx.id),
+                                arrivalIndex: orchestrator.newlyLoggedRank(for: tx.id)
                             )
                         }
                         .buttonStyle(LumaRowButtonStyle())
                     }
                 }
+                .animation(LumaMotion.snappy, value: recentTransactions.map(\.id))
                 .clipShape(RoundedRectangle(cornerRadius: LumaRadius.lg, style: .continuous))
             }
         }
@@ -245,8 +247,14 @@ struct HomeView: View {
                 onSubmitText: {
                     orchestrator.submitText(accounts: accounts, in: modelContext)
                 },
-                onToggleVoice: {
-                    orchestrator.toggleVoiceRecording(accounts: accounts, in: modelContext)
+                onStartVoice: {
+                    orchestrator.startVoiceRecording()
+                },
+                onStopAndTranscribe: {
+                    orchestrator.stopVoiceRecordingAndTranscribe()
+                },
+                onStopAndSend: {
+                    orchestrator.stopVoiceRecordingAndSend(in: modelContext)
                 },
                 onReceiptPicked: { data in
                     orchestrator.submitReceiptImageData(data, accounts: accounts, in: modelContext)
@@ -271,13 +279,17 @@ struct HomeView: View {
     }
 
     private func statusConfirmationToast(message: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: "sparkle")
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(LumaColor.ink2)
+                .padding(.top, 2)
             Text(message)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
+                .lineSpacing(2)
                 .foregroundStyle(LumaColor.ink)
-                .lineLimit(2)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 orchestrator.dismissStatusToast()
@@ -289,19 +301,22 @@ struct HomeView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: LumaRadius.md, style: .continuous))
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
     }
 
     private func errorToast(message: String) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(LumaColor.spend)
+                .padding(.top, 1)
             Text(message)
                 .font(.system(size: 13, weight: .medium))
+                .lineSpacing(2)
                 .foregroundStyle(LumaColor.ink)
-                .lineLimit(2)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 orchestrator.dismissError()
@@ -315,7 +330,7 @@ struct HomeView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: LumaRadius.md, style: .continuous))
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
     }
 }
 

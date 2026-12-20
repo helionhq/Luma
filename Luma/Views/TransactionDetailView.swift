@@ -18,37 +18,51 @@ struct TransactionDetailView: View {
     @State private var isRefreshingLogo = false
     @State private var logoRefreshToken = UUID()
     @State private var ledgerError: String?
+    @State private var isDeleting = false
+
+    private var isTransactionInvalid: Bool {
+        isDeleting || transaction.isDeleted || transaction.modelContext == nil
+    }
 
     var body: some View {
         ZStack {
             LumaColor.ground.ignoresSafeArea()
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    topBar
-                    heroHeader
-                    fieldsCard
-                    if transaction.loggedWithLuma {
-                        loggedWithLumaBadge
+            if !isTransactionInvalid {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        topBar
+                        heroHeader
+                        fieldsCard
+                        if transaction.loggedWithLuma {
+                            loggedWithLumaBadge
+                        }
+                        deleteButton
                     }
-                    deleteButton
+                    .padding(.bottom, 40)
                 }
-                .padding(.bottom, 40)
             }
         }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .lumaInteractivePopGesture()
+        .onChange(of: transaction.isDeleted) { _, deleted in
+            if deleted && !isDeleting {
+                dismiss()
+            }
+        }
         .confirmationDialog(
             "Delete this transaction?",
             isPresented: $showDeleteConfirmation,
             titleVisibility: .visible
         ) {
             Button("Delete Transaction", role: .destructive) {
+                isDeleting = true
                 do {
                     try LedgerOperations.deleteTransaction(transaction, in: modelContext)
                     LumaHaptics.warning()
                     dismiss()
                 } catch {
+                    isDeleting = false
                     LumaHaptics.error()
                     ledgerError = error.localizedDescription
                 }
@@ -382,6 +396,7 @@ struct TransactionDetailView: View {
     // MARK: - Actions
 
     private func refreshMerchantLogo() {
+        guard !isTransactionInvalid else { return }
         isRefreshingLogo = true
         let keyStore = APIKeyStore.shared
         let creds = LogoSearchCredentials(
@@ -390,16 +405,21 @@ struct TransactionDetailView: View {
             contextDevKey: keyStore.value(for: .contextDev)
         )
         let title = transaction.title
+        let txID = transaction.id
+        let context = modelContext
         Task {
             if let found = await LogoDiscoveryService.shared.resolveLogo(
                 for: title,
                 credentials: creds,
                 forceRefresh: true
             ) {
-                transaction.logoSlug = found.slug
-                transaction.logoPlate = found.plate
-                try? modelContext.save()
-                logoRefreshToken = UUID()
+                let fetch = FetchDescriptor<Transaction>(predicate: #Predicate { $0.id == txID })
+                if let liveTx = try? context.fetch(fetch).first, !liveTx.isDeleted {
+                    liveTx.logoSlug = found.slug
+                    liveTx.logoPlate = found.plate
+                    try? context.save()
+                    logoRefreshToken = UUID()
+                }
             }
             isRefreshingLogo = false
         }

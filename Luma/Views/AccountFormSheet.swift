@@ -30,6 +30,12 @@ struct AccountFormSheet: View {
     @State private var showDeleteConfirmation = false
     @State private var showBalanceConflictAlert = false
     @State private var saveError: String?
+    @State private var isDeleting = false
+
+    private var isEditingAccountDeleted: Bool {
+        guard let editingAccount else { return false }
+        return isDeleting || editingAccount.isDeleted || editingAccount.modelContext == nil
+    }
 
     init(editingAccount: Account?) {
         self.editingAccount = editingAccount
@@ -119,15 +125,19 @@ struct AccountFormSheet: View {
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),
-                   let processed = LogoImageAnalyzer.processAndClassify(imageData: data) {
-                    let entry = await LogoCache.shared.storeCustomIcon(
-                        pngData: processed.pngData,
-                        plate: processed.plate
-                    )
-                    logoSlug = entry.slug
-                    logoPlate = entry.plate
-                    previewImage = UIImage(data: entry.pngData)
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    let processed = await Task.detached(priority: .userInitiated) {
+                        LogoImageAnalyzer.processAndClassify(imageData: data)
+                    }.value
+                    if let processed {
+                        let entry = await LogoCache.shared.storeCustomIcon(
+                            pngData: processed.pngData,
+                            plate: processed.plate
+                        )
+                        logoSlug = entry.slug
+                        logoPlate = entry.plate
+                        previewImage = UIImage(data: entry.pngData)
+                    }
                 }
                 selectedPhotoItem = nil
             }
@@ -146,17 +156,19 @@ struct AccountFormSheet: View {
             }
         }
         .confirmationDialog(
-            "Delete \(editingAccount?.name ?? "Account")?",
+            "Delete \(name.isEmpty ? "Account" : name)?",
             isPresented: $showDeleteConfirmation,
             titleVisibility: .visible
         ) {
             Button("Delete Account", role: .destructive) {
-                if let editingAccount {
+                if let editingAccount, !isEditingAccountDeleted {
+                    isDeleting = true
                     do {
                         try LedgerOperations.deleteAccount(editingAccount, allAccounts: allAccounts, in: modelContext)
                         LumaHaptics.warning()
                         dismiss()
                     } catch {
+                        isDeleting = false
                         LumaHaptics.error()
                         saveError = error.localizedDescription
                     }
@@ -167,7 +179,8 @@ struct AccountFormSheet: View {
             Text("Existing transactions will remain in your history.")
         }
         .alert("Balance Changed While Editing", isPresented: $showBalanceConflictAlert) {
-            Button("Keep Live Balance (\(PKRFormatter.plain(editingAccount?.balance ?? 0)))") {
+            let liveBal = isEditingAccountDeleted ? 0 : (editingAccount?.balance ?? 0)
+            Button("Keep Live Balance (\(PKRFormatter.plain(liveBal)))") {
                 commitAccountSave(forceBalanceOverride: false)
             }
             Button("Use Entered Balance (\(PKRFormatter.plain(parsedBalance ?? 0)))", role: .destructive) {
@@ -407,6 +420,7 @@ struct AccountFormSheet: View {
         }
 
         if let editingAccount,
+           !isEditingAccountDeleted,
            didEditBalance,
            let openedBalance = initialBalance,
            editingAccount.balance != openedBalance {

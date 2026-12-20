@@ -211,6 +211,108 @@ struct NebiusLLMServiceTests {
         #expect(draft.isRecognizedBrand == true)
         #expect(draft.brandDomain == "kfc.com.pk")
     }
+
+    @Test func `decodes multiple parallel tool calls with null content and object arguments`() throws {
+        let responseJSON = """
+        {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "type": "function",
+                    "function": {
+                      "name": "log_transaction",
+                      "arguments": {"title": "KFC", "amount": 1850, "kind": "expense", "category": "Food"}
+                    }
+                  },
+                  {
+                    "id": "call_2",
+                    "type": "function",
+                    "function": {
+                      "name": "log_transaction",
+                      "arguments": "{\\"title\\":\\"Careem\\",\\"amount\\":640,\\"kind\\":\\"expense\\",\\"category\\":\\"Transport\\"}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+        """
+
+        let step = try NebiusLLMService.decodeAgentStepResponse(Data(responseJSON.utf8))
+        #expect(step.assistantText.isEmpty)
+        #expect(step.toolCalls.count == 2)
+        #expect(!step.toolCalls[0].id.isEmpty)
+        #expect(step.toolCalls[1].id == "call_2")
+
+        let first = try NebiusLLMService.decodeLogTransactionArguments(step.toolCalls[0].argumentsJSON)
+        let second = try NebiusLLMService.decodeLogTransactionArguments(step.toolCalls[1].argumentsJSON)
+        #expect(first.title == "KFC")
+        #expect(first.amount == 1_850)
+        #expect(second.title == "Careem")
+        #expect(second.amount == 640)
+    }
+
+    @Test func `exposes full agent tool suite and maps LLM account kinds`() {
+        let toolNames = Set(NebiusLLMService.toolDefinitions.compactMap { def -> String? in
+            (def["function"] as? [String: Any])?["name"] as? String
+        })
+        let expected: Set<String> = [
+            "log_transaction",
+            "list_transactions",
+            "get_ledger_summary",
+            "edit_transaction",
+            "delete_transaction",
+            "list_accounts",
+            "create_account",
+            "update_account",
+            "delete_account"
+        ]
+        #expect(expected.isSubset(of: toolNames))
+
+        #expect(AccountKind.fromLLM("mobile_wallet") == .mobileWallet)
+        #expect(AccountKind.fromLLM("Wallet") == .mobileWallet)
+        #expect(AccountKind.fromLLM("cash") == .cash)
+        #expect(AccountKind.fromLLM("bank") == .bank)
+    }
+
+    @Test func `builds system prompt with accounts and total balance`() {
+        let prompt = NebiusLLMService.buildAgentSystemPrompt(
+            accounts: [
+                AccountContextItem(name: "Cash", kind: "Cash", balance: 15_000, isDefault: true),
+                AccountContextItem(name: "Meezan Bank", kind: "Bank", balance: 100_000, isDefault: false)
+            ]
+        )
+        #expect(prompt.contains("Rs 115,000"))
+        #expect(prompt.contains("Meezan Bank"))
+        #expect(prompt.contains("get_ledger_summary"))
+        #expect(prompt.contains("delete_account"))
+    }
+}
+
+@Suite("Motion & Overflow Safety")
+struct MotionAndSafetyTests {
+    @Test func `produces non-uniform shrinking arrival stagger capped under 200ms`() {
+        let d0 = LumaMotion.arrivalStaggerDelay(for: 0)
+        let d1 = LumaMotion.arrivalStaggerDelay(for: 1)
+        let d2 = LumaMotion.arrivalStaggerDelay(for: 2)
+        let d3 = LumaMotion.arrivalStaggerDelay(for: 3)
+        let d10 = LumaMotion.arrivalStaggerDelay(for: 10)
+
+        #expect(d0 == 0.0)
+        #expect(d1 > d0 && d2 > d1 && d3 > d2)
+        #expect((d2 - d1) < (d1 - d0))
+        #expect(d10 <= 0.2)
+    }
+
+    @Test func `handles integer overflow safely in total balance calculation`() {
+        let total = LedgerCalculator.totalBalance(accountBalances: [Int.max, 500])
+        #expect(total == Int.max)
+    }
 }
 
 @Suite("On-Device Logo Cache")

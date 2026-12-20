@@ -15,14 +15,22 @@ enum LumaMotion {
     /// Quick highlight settle for list row taps.
     static let rowHighlight = Animation.easeOut(duration: 0.12)
 
-    /// Newly AI-logged transaction arrival (520ms strong ease-out, gentle scale + blur dissolve).
-    static let arrival = Animation.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.52)
+    /// Newly AI-logged transaction arrival (440ms strong ease-out, gentle scale + blur dissolve).
+    static let arrival = Animation.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.44)
 
     /// Momentum-driven subtle bounce for sheets/cards only when user flicks or commits.
     static let fluid = Animation.spring(duration: 0.42, bounce: 0.14)
 
     /// Crossfade fallback when Reduce Motion is enabled.
     static let reduced = Animation.easeOut(duration: 0.20)
+
+    /// Non-uniform shrinking stagger delays (in seconds) for multi-entry arrivals.
+    /// Reads as one fluid wave (total spread <= 165ms) rather than a mechanical queue.
+    nonisolated static func arrivalStaggerDelay(for index: Int) -> TimeInterval {
+        let clamped = max(0, index)
+        let steps: [TimeInterval] = [0.0, 0.055, 0.100, 0.135, 0.165]
+        return clamped < steps.count ? steps[clamped] : (steps.last ?? 0.165)
+    }
 }
 
 /// Tactile press-scale button style (`scale(0.97)` on pointer-down for instant feedback).
@@ -48,31 +56,58 @@ struct LumaRowButtonStyle: ButtonStyle {
     }
 }
 
-/// Arrival modifier for a transaction just logged by Luma AI.
-/// Matches Doop's `.arrive`: rises from `-10pt`, `scale(0.98)`, `blur(4)` -> crisp settled state.
+/// Bulletproof arrival modifier for one or many transactions just logged by Luma AI.
+/// - Freshly mounted newly-logged rows start gently concealed and reveal in a non-uniform wave.
+/// - Already-mounted rows that later highlight (e.g. edited by AI) stay fully visible without flashing.
+/// - Never gets stuck invisible even if `isNewlyLogged` toggles asynchronously.
 struct LumaArrivalModifier: ViewModifier {
     let isNewlyLogged: Bool
+    let arrivalIndex: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hasAppeared = false
+    @State private var isRevealed: Bool
+
+    init(isNewlyLogged: Bool, arrivalIndex: Int = 0) {
+        self.isNewlyLogged = isNewlyLogged
+        self.arrivalIndex = arrivalIndex
+        // Only start concealed if this row is mounting fresh as a newly logged item
+        self._isRevealed = State(initialValue: !isNewlyLogged)
+    }
+
+    private var showConcealed: Bool {
+        isNewlyLogged && !isRevealed
+    }
 
     func body(content: Content) -> some View {
         content
-            .opacity(isNewlyLogged && !hasAppeared ? 0 : 1)
-            .offset(y: isNewlyLogged && !hasAppeared && !reduceMotion ? -10 : 0)
-            .scaleEffect(isNewlyLogged && !hasAppeared && !reduceMotion ? 0.98 : 1.0)
-            .blur(radius: isNewlyLogged && !hasAppeared && !reduceMotion ? 4 : 0)
-            .onAppear {
-                guard isNewlyLogged else { return }
+            .opacity(showConcealed ? 0 : 1)
+            .offset(y: showConcealed && !reduceMotion ? -8 : 0)
+            .scaleEffect(showConcealed && !reduceMotion ? 0.975 : 1.0, anchor: .top)
+            .blur(radius: showConcealed && !reduceMotion ? 2.5 : 0)
+            .task(id: isNewlyLogged) {
+                guard isNewlyLogged else {
+                    isRevealed = true
+                    return
+                }
+                guard !isRevealed else { return }
+
+                let delay = reduceMotion ? 0 : LumaMotion.arrivalStaggerDelay(for: arrivalIndex)
+                if delay > 0 {
+                    try? await Task.sleep(for: .milliseconds(Int((delay * 1000).rounded())))
+                }
+                guard !Task.isCancelled else {
+                    isRevealed = true
+                    return
+                }
                 withAnimation(reduceMotion ? LumaMotion.reduced : LumaMotion.arrival) {
-                    hasAppeared = true
+                    isRevealed = true
                 }
             }
     }
 }
 
 extension View {
-    func lumaArrival(isNewlyLogged: Bool) -> some View {
-        modifier(LumaArrivalModifier(isNewlyLogged: isNewlyLogged))
+    func lumaArrival(isNewlyLogged: Bool, arrivalIndex: Int = 0) -> some View {
+        modifier(LumaArrivalModifier(isNewlyLogged: isNewlyLogged, arrivalIndex: arrivalIndex))
     }
 }
