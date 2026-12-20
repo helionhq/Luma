@@ -735,18 +735,32 @@ nonisolated struct NebiusLLMService: Sendable {
         fallback: Date,
         calendar: Calendar = gregorianLocalCalendar
     ) -> Date {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+        guard let raw, let parsed = parseStrictISODay(raw, calendar: calendar) else {
             return fallback
         }
-        let parts = raw.split(separator: "-")
+        if calendar.isDate(parsed, inSameDayAs: fallback) {
+            return fallback
+        }
+        return parsed
+    }
+
+    /// Strictly parses a Gregorian `YYYY-MM-DD` date string, returning `nil` for malformed
+    /// strings or impossible calendar dates (e.g. `2026-02-31` or `2026-13-01`).
+    static func parseStrictISODay(
+        _ raw: String,
+        calendar: Calendar = gregorianLocalCalendar
+    ) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
+              parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
               let year = Int(parts[0]),
               let month = Int(parts[1]),
               let day = Int(parts[2]),
               (1900...2200).contains(year),
               (1...12).contains(month),
               (1...31).contains(day) else {
-            return fallback
+            return nil
         }
         var comps = DateComponents()
         comps.calendar = calendar
@@ -756,11 +770,125 @@ nonisolated struct NebiusLLMService: Sendable {
         comps.day = day
         comps.hour = 12
         guard let parsed = calendar.date(from: comps) else {
-            return fallback
+            return nil
         }
-        if calendar.isDate(parsed, inSameDayAs: fallback) {
-            return fallback
+        let roundTrip = calendar.dateComponents([.year, .month, .day], from: parsed)
+        guard roundTrip.year == year, roundTrip.month == month, roundTrip.day == day else {
+            return nil
         }
         return parsed
+    }
+}
+
+/// Result of resolving a user/LLM account reference against available accounts.
+nonisolated enum AccountNameMatch: Equatable, Sendable {
+    case emptyQuery
+    case matched(index: Int)
+    case ambiguous(candidates: [String])
+    case notFound
+}
+
+/// Deterministic, ambiguity-aware account matcher prioritizing exact and full-name matches
+/// before exact-token/canonical Pakistani bank & wallet aliases.
+nonisolated enum AccountMatcher {
+    private struct AliasGroup {
+        let shortCodes: Set<String>
+        let canonicalNames: [String]
+    }
+
+    private static let aliasGroups: [AliasGroup] = [
+        AliasGroup(shortCodes: ["hbl"], canonicalNames: ["habibbank", "habibbanklimited"]),
+        AliasGroup(shortCodes: [], canonicalNames: ["meezan", "meezanbank"]),
+        AliasGroup(shortCodes: ["ubl"], canonicalNames: ["unitedbank", "unitedbanklimited"]),
+        AliasGroup(shortCodes: ["abl"], canonicalNames: ["alliedbank", "alliedbanklimited"]),
+        AliasGroup(shortCodes: ["mcb"], canonicalNames: ["muslimcommercialbank"]),
+        AliasGroup(shortCodes: ["scb"], canonicalNames: ["standardchartered", "standardcharteredbank"]),
+        AliasGroup(shortCodes: [], canonicalNames: ["alfalah", "bankalfalah"]),
+        AliasGroup(shortCodes: [], canonicalNames: ["faysal", "faysalbank"]),
+        AliasGroup(shortCodes: [], canonicalNames: ["askari", "askaribank"]),
+        AliasGroup(shortCodes: ["jc"], canonicalNames: ["jazzcash"]),
+        AliasGroup(shortCodes: ["ep"], canonicalNames: ["easypaisa"]),
+        AliasGroup(shortCodes: ["sp"], canonicalNames: ["sadapay"]),
+        AliasGroup(shortCodes: ["np"], canonicalNames: ["nayapay"])
+    ]
+
+    static func resolve(query: String?, accountNames: [String]) -> AccountNameMatch {
+        guard let raw = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return .emptyQuery
+        }
+
+        // Tier 1: Exact case-insensitive match
+        let exactIndices = accountNames.indices.filter { accountNames[$0].lowercased() == raw }
+        if let decided = resolveSingleOrAmbiguous(exactIndices, names: accountNames) {
+            return decided
+        }
+
+        // Tier 2: Exact alphanumeric-normalized match
+        let normalizedQuery = alphanumericKey(raw)
+        if !normalizedQuery.isEmpty {
+            let normIndices = accountNames.indices.filter { alphanumericKey(accountNames[$0]) == normalizedQuery }
+            if let decided = resolveSingleOrAmbiguous(normIndices, names: accountNames) {
+                return decided
+            }
+        }
+
+        // Tier 3: Direct full-name / substring match on the actual query BEFORE trying aliases
+        if normalizedQuery.count >= 2 {
+            let directIndices = accountNames.indices.filter { idx in
+                let accLower = accountNames[idx].lowercased()
+                let accKey = alphanumericKey(accLower)
+                guard accKey.count >= 2 else { return false }
+                return accLower.contains(raw)
+                    || raw.contains(accLower)
+                    || accKey.contains(normalizedQuery)
+                    || normalizedQuery.contains(accKey)
+            }
+            if let decided = resolveSingleOrAmbiguous(directIndices, names: accountNames) {
+                return decided
+            }
+        }
+
+        // Tier 4: Pakistani bank & wallet aliases (short codes match whole tokens only, never substrings)
+        if !normalizedQuery.isEmpty,
+           let group = aliasGroups.first(where: { group in
+               group.shortCodes.contains(normalizedQuery)
+                   || group.canonicalNames.contains { $0 == normalizedQuery || normalizedQuery.contains($0) }
+           }) {
+            let aliasIndices = accountNames.indices.filter { idx in
+                let accKey = alphanumericKey(accountNames[idx])
+                let accTokens = wordTokens(accountNames[idx])
+                if !group.shortCodes.isDisjoint(with: accTokens) || group.shortCodes.contains(accKey) {
+                    return true
+                }
+                return group.canonicalNames.contains { canonical in
+                    accKey == canonical || accKey.contains(canonical)
+                }
+            }
+            if let decided = resolveSingleOrAmbiguous(aliasIndices, names: accountNames) {
+                return decided
+            }
+        }
+
+        return .notFound
+    }
+
+    private static func resolveSingleOrAmbiguous(_ indices: [Int], names: [String]) -> AccountNameMatch? {
+        guard !indices.isEmpty else { return nil }
+        if indices.count == 1 {
+            return .matched(index: indices[0])
+        }
+        return .ambiguous(candidates: indices.map { names[$0] })
+    }
+
+    private static func alphanumericKey(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
+    private static func wordTokens(_ text: String) -> Set<String> {
+        let parts = text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        return Set(parts)
     }
 }

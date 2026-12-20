@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Luma
 
 @Suite("PKR Formatting")
@@ -312,6 +313,47 @@ struct MotionAndSafetyTests {
     @Test func `handles integer overflow safely in total balance calculation`() {
         let total = LedgerCalculator.totalBalance(accountBalances: [Int.max, 500])
         #expect(total == Int.max)
+    }
+
+    @Test func `prefers full-name account matches over short aliases and rejects ambiguity`() {
+        let accounts = ["Spending Cash", "SadaPay Wallet", "Habib Bank Limited"]
+
+        #expect(AccountMatcher.resolve(query: "SadaPay", accountNames: accounts) == .matched(index: 1))
+        #expect(AccountMatcher.resolve(query: "SP", accountNames: accounts) == .matched(index: 1))
+        #expect(AccountMatcher.resolve(query: "HBL", accountNames: accounts) == .matched(index: 2))
+        #expect(AccountMatcher.resolve(query: "Spending Cash", accountNames: accounts) == .matched(index: 0))
+
+        let ambiguousAccounts = ["Meezan Bank", "HBL Bank"]
+        #expect(AccountMatcher.resolve(query: "Bank", accountNames: ambiguousAccounts) == .ambiguous(candidates: ["Meezan Bank", "HBL Bank"]))
+    }
+
+    @Test func `strictly rejects malformed or impossible ISO dates`() throws {
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+
+        #expect(NebiusLLMService.parseStrictISODay("2026-12-20", calendar: greg) != nil)
+        #expect(NebiusLLMService.parseStrictISODay("2026-02-31", calendar: greg) == nil)
+        #expect(NebiusLLMService.parseStrictISODay("2026-13-01", calendar: greg) == nil)
+        #expect(NebiusLLMService.parseStrictISODay("not-a-date", calendar: greg) == nil)
+    }
+
+    @Test func `accepts wide brand logos while rejecting tiny tracking pixels`() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+
+        let wideRenderer = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 32), format: format)
+        let widePNG = try #require(wideRenderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 512, height: 32))
+        }.pngData())
+        #expect(LogoImageAnalyzer.processAndClassify(imageData: widePNG) != nil)
+
+        let tinyRenderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16), format: format)
+        let tinyPNG = try #require(tinyRenderer.image { ctx in
+            UIColor.systemRed.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }.pngData())
+        #expect(LogoImageAnalyzer.processAndClassify(imageData: tinyPNG) == nil)
     }
 }
 

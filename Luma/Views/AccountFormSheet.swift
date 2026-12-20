@@ -155,6 +155,11 @@ struct AccountFormSheet: View {
                 scheduleLogoLookup(for: name)
             }
         }
+        .onChange(of: editingAccount?.isDeleted ?? false) { _, deleted in
+            if deleted && !isDeleting {
+                dismiss()
+            }
+        }
         .confirmationDialog(
             "Delete \(name.isEmpty ? "Account" : name)?",
             isPresented: $showDeleteConfirmation,
@@ -414,13 +419,17 @@ struct AccountFormSheet: View {
     // MARK: - Save
 
     private func saveAccount() {
+        if isEditingAccountDeleted {
+            dismiss()
+            return
+        }
+
         guard parsedBalance != nil else {
             saveError = "Enter a whole PKR amount without decimals."
             return
         }
 
         if let editingAccount,
-           !isEditingAccountDeleted,
            didEditBalance,
            let openedBalance = initialBalance,
            editingAccount.balance != openedBalance {
@@ -432,9 +441,18 @@ struct AccountFormSheet: View {
     }
 
     private func commitAccountSave(forceBalanceOverride: Bool) {
+        if isEditingAccountDeleted {
+            dismiss()
+            return
+        }
+
         guard let enteredBalance = parsedBalance else { return }
         do {
             if let editingAccount {
+                guard !editingAccount.isDeleted, editingAccount.modelContext != nil else {
+                    dismiss()
+                    return
+                }
                 try LedgerOperations.updateAccount(
                     editingAccount,
                     allAccounts: allAccounts,

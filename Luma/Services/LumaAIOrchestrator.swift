@@ -579,17 +579,26 @@ final class LumaAIOrchestrator {
             let matchedSource: Account?
             var warning: String?
             if let requestedName = draft.accountName, !requestedName.isEmpty {
-                if let matched = matchAccount(named: requestedName, in: liveAccounts) {
+                switch matchAccount(named: requestedName, in: liveAccounts) {
+                case .matched(let matched):
                     matchedSource = matched
-                } else if draft.kind == .transfer {
+                case .ambiguous(let candidates):
                     failedResults[entry.call.id] = encodeJSON([
                         "ok": false,
-                        "error": "Source account '\(requestedName)' not found. Available accounts: \(availableNames.joined(separator: ", "))."
+                        "error": "Account '\(requestedName)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", ")). Please specify the exact account name."
                     ])
                     continue
-                } else {
-                    matchedSource = defaultAccount
-                    warning = "Account '\(requestedName)' was not found; used default account '\(defaultAccount?.name ?? "Cash")'."
+                case .notFound, .emptyQuery:
+                    if draft.kind == .transfer {
+                        failedResults[entry.call.id] = encodeJSON([
+                            "ok": false,
+                            "error": "Source account '\(requestedName)' not found. Available accounts: \(availableNames.joined(separator: ", "))."
+                        ])
+                        continue
+                    } else {
+                        matchedSource = defaultAccount
+                        warning = "Account '\(requestedName)' was not found; used default account '\(defaultAccount?.name ?? "Cash")'."
+                    }
                 }
             } else {
                 matchedSource = defaultAccount
@@ -597,11 +606,27 @@ final class LumaAIOrchestrator {
 
             var matchedDest: Account?
             if draft.kind == .transfer {
-                guard let destName = draft.destinationAccountName, !destName.isEmpty,
-                      let dest = matchAccount(named: destName, in: liveAccounts) else {
+                guard let destName = draft.destinationAccountName, !destName.isEmpty else {
                     failedResults[entry.call.id] = encodeJSON([
                         "ok": false,
-                        "error": "Transfer destination account '\(draft.destinationAccountName ?? "")' not found. Available accounts: \(availableNames.joined(separator: ", "))."
+                        "error": "Transfer destination account is required. Available accounts: \(availableNames.joined(separator: ", "))."
+                    ])
+                    continue
+                }
+                let dest: Account
+                switch matchAccount(named: destName, in: liveAccounts) {
+                case .matched(let found):
+                    dest = found
+                case .ambiguous(let candidates):
+                    failedResults[entry.call.id] = encodeJSON([
+                        "ok": false,
+                        "error": "Transfer destination account '\(destName)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", "))."
+                    ])
+                    continue
+                case .notFound, .emptyQuery:
+                    failedResults[entry.call.id] = encodeJSON([
+                        "ok": false,
+                        "error": "Transfer destination account '\(destName)' not found. Available accounts: \(availableNames.joined(separator: ", "))."
                     ])
                     continue
                 }
@@ -806,7 +831,8 @@ final class LumaAIOrchestrator {
         let args = try? JSONDecoder().decode(ListArgs.self, from: Data(cleaned.utf8))
         let maxCount = max(1, min(50, args?.limit ?? 15))
 
-        let filtered = filterTransactions(
+        let filtered: [Transaction]
+        switch filterTransactions(
             in: context,
             query: args?.query,
             category: args?.category,
@@ -815,7 +841,17 @@ final class LumaAIOrchestrator {
             startDateISO: args?.start_date_iso,
             endDateISO: args?.end_date_iso,
             period: nil
-        )
+        ) {
+        case .success(let items):
+            filtered = items
+        case .failure(let error):
+            return ToolOutcome(
+                toolResultJSON: encodeJSON(["ok": false, "error": error.localizedDescription]),
+                highlightedTransactionID: nil,
+                didMutate: false,
+                succeeded: false
+            )
+        }
 
         let rows: [[String: Any]] = filtered.prefix(maxCount).map { tx in
             [
@@ -861,7 +897,8 @@ final class LumaAIOrchestrator {
             ? (args?.period ?? "this_month")
             : nil
 
-        let matched = filterTransactions(
+        let matched: [Transaction]
+        switch filterTransactions(
             in: context,
             query: args?.query,
             category: args?.category,
@@ -870,7 +907,17 @@ final class LumaAIOrchestrator {
             startDateISO: args?.start_date_iso,
             endDateISO: args?.end_date_iso,
             period: effectivePeriod
-        )
+        ) {
+        case .success(let items):
+            matched = items
+        case .failure(let error):
+            return ToolOutcome(
+                toolResultJSON: encodeJSON(["ok": false, "error": error.localizedDescription]),
+                highlightedTransactionID: nil,
+                didMutate: false,
+                succeeded: false
+            )
+        }
 
         var moneyIn = 0
         var moneyInCount = 0
@@ -1015,7 +1062,17 @@ final class LumaAIOrchestrator {
 
         var newAccount: Account?? = nil
         if let reqAcc = args.account_name?.trimmingCharacters(in: .whitespacesAndNewlines), !reqAcc.isEmpty {
-            guard let matched = matchAccount(named: reqAcc, in: liveAccounts) else {
+            switch matchAccount(named: reqAcc, in: liveAccounts) {
+            case .matched(let matched):
+                newAccount = .some(matched)
+            case .ambiguous(let candidates):
+                return ToolOutcome(
+                    toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(reqAcc)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", ")). Please specify the exact account name."]),
+                    highlightedTransactionID: nil,
+                    didMutate: false,
+                    succeeded: false
+                )
+            case .notFound, .emptyQuery:
                 return ToolOutcome(
                     toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(reqAcc)' not found. Available accounts: \(availableNames)."]),
                     highlightedTransactionID: nil,
@@ -1023,12 +1080,21 @@ final class LumaAIOrchestrator {
                     succeeded: false
                 )
             }
-            newAccount = .some(matched)
         }
 
         var newDest: Account?? = nil
         if let reqDest = args.destination_account_name?.trimmingCharacters(in: .whitespacesAndNewlines), !reqDest.isEmpty {
-            guard let matched = matchAccount(named: reqDest, in: liveAccounts) else {
+            switch matchAccount(named: reqDest, in: liveAccounts) {
+            case .matched(let matched):
+                newDest = .some(matched)
+            case .ambiguous(let candidates):
+                return ToolOutcome(
+                    toolResultJSON: encodeJSON(["ok": false, "error": "Destination account '\(reqDest)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", ")). Please specify the exact account name."]),
+                    highlightedTransactionID: nil,
+                    didMutate: false,
+                    succeeded: false
+                )
+            case .notFound, .emptyQuery:
                 return ToolOutcome(
                     toolResultJSON: encodeJSON(["ok": false, "error": "Destination account '\(reqDest)' not found. Available accounts: \(availableNames)."]),
                     highlightedTransactionID: nil,
@@ -1036,12 +1102,24 @@ final class LumaAIOrchestrator {
                     succeeded: false
                 )
             }
-            newDest = .some(matched)
         }
 
         let newKind = args.kind.flatMap { TransactionKind(rawValue: $0.lowercased()) }
         let newCategory = args.category.map { TransactionCategory.fromLLM($0) }
-        let newDate = args.date_iso.map { NebiusLLMService.parseISODay($0, fallback: tx.date) }
+        let newDate: Date?
+        if let dateISO = args.date_iso?.trimmingCharacters(in: .whitespacesAndNewlines), !dateISO.isEmpty {
+            guard let parsed = NebiusLLMService.parseStrictISODay(dateISO) else {
+                return ToolOutcome(
+                    toolResultJSON: encodeJSON(["ok": false, "error": "Invalid date_iso '\(dateISO)'. Expected valid Gregorian YYYY-MM-DD."]),
+                    highlightedTransactionID: nil,
+                    didMutate: false,
+                    succeeded: false
+                )
+            }
+            newDate = parsed
+        } else {
+            newDate = nil
+        }
 
         do {
             try LedgerOperations.updateTransaction(
@@ -1060,16 +1138,54 @@ final class LumaAIOrchestrator {
             if args.is_recognized_brand == true {
                 let updatedTitle = args.title ?? tx.title
                 let domain = NebiusLLMService.sanitizeDomain(args.brand_domain)
-                if let logo = await LogoDiscoveryService.shared.resolveLogoWithinDeadline(
+                let resolvedLogo = await LogoDiscoveryService.shared.resolveLogoWithinDeadline(
                     for: updatedTitle,
                     domainHint: domain,
                     credentials: logoCredentials,
                     timeoutSeconds: 1.5
-                ), owns(opID), !Task.isCancelled, !tx.isDeleted {
-                    tx.logoSlug = logo.slug
-                    tx.logoPlate = logo.plate
+                )
+
+                guard owns(opID), !Task.isCancelled else {
+                    return ToolOutcome(
+                        toolResultJSON: encodeJSON(["ok": false, "error": "Cancelled"]),
+                        highlightedTransactionID: nil,
+                        didMutate: false,
+                        succeeded: false
+                    )
+                }
+
+                // Re-fetch after suspension so we never touch a transaction deleted during a concurrent reset
+                let refetch = FetchDescriptor<Transaction>(predicate: #Predicate { $0.id == uuid })
+                guard let liveTx = try? context.fetch(refetch).first,
+                      !liveTx.isDeleted,
+                      liveTx.modelContext != nil else {
+                    return ToolOutcome(
+                        toolResultJSON: encodeJSON(["ok": false, "error": "Transaction no longer exists."]),
+                        highlightedTransactionID: nil,
+                        didMutate: false,
+                        succeeded: false
+                    )
+                }
+
+                if let logo = resolvedLogo {
+                    liveTx.logoSlug = logo.slug
+                    liveTx.logoPlate = logo.plate
                     try? context.save()
                 }
+
+                return ToolOutcome(
+                    toolResultJSON: encodeJSON([
+                        "ok": true,
+                        "transaction_id": liveTx.id.uuidString,
+                        "title": liveTx.title,
+                        "amount": liveTx.amount,
+                        "account": liveTx.account?.name ?? "Cash",
+                        "account_new_balance": liveTx.account?.balance ?? 0
+                    ]),
+                    highlightedTransactionID: liveTx.id,
+                    didMutate: true,
+                    succeeded: true
+                )
             } else if args.is_recognized_brand == false {
                 tx.logoSlug = nil
                 try? context.save()
@@ -1303,7 +1419,18 @@ final class LumaAIOrchestrator {
         }
 
         let all = fetchLiveAccounts(in: context)
-        guard let target = matchAccount(named: args.account_name, in: all) else {
+        let target: Account
+        switch matchAccount(named: args.account_name, in: all) {
+        case .matched(let found):
+            target = found
+        case .ambiguous(let candidates):
+            return ToolOutcome(
+                toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(args.account_name)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", ")). Please specify the exact account name."]),
+                highlightedTransactionID: nil,
+                didMutate: false,
+                succeeded: false
+            )
+        case .notFound, .emptyQuery:
             let names = all.map(\.name).joined(separator: ", ")
             return ToolOutcome(
                 toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(args.account_name)' not found. Available accounts: \(names)."]),
@@ -1324,6 +1451,7 @@ final class LumaAIOrchestrator {
         let resolvedName = (nextName?.isEmpty == false ? nextName : nil) ?? target.name
         let resolvedKind = args.kind.map { AccountKind.fromLLM($0) } ?? target.kind
 
+        let targetID = target.id
         var nextLogoSlug = target.logoSlug
         var nextLogoPlate = target.logoPlate
         if resolvedKind == .cash {
@@ -1339,7 +1467,7 @@ final class LumaAIOrchestrator {
             }
         }
 
-        guard owns(opID), !Task.isCancelled, !target.isDeleted else {
+        guard owns(opID), !Task.isCancelled else {
             return ToolOutcome(
                 toolResultJSON: encodeJSON(["ok": false, "error": "Cancelled"]),
                 highlightedTransactionID: nil,
@@ -1349,25 +1477,36 @@ final class LumaAIOrchestrator {
         }
 
         let refreshedAll = fetchLiveAccounts(in: context)
+        guard let liveTarget = refreshedAll.first(where: { $0.id == targetID }),
+              !liveTarget.isDeleted,
+              liveTarget.modelContext != nil else {
+            return ToolOutcome(
+                toolResultJSON: encodeJSON(["ok": false, "error": "Account no longer exists."]),
+                highlightedTransactionID: nil,
+                didMutate: false,
+                succeeded: false
+            )
+        }
+
         do {
             try LedgerOperations.updateAccount(
-                target,
+                liveTarget,
                 allAccounts: refreshedAll,
                 in: context,
                 name: resolvedName,
                 kind: resolvedKind,
                 balance: balanceOverride,
-                isDefault: args.is_default ?? target.isDefault,
+                isDefault: args.is_default ?? liveTarget.isDefault,
                 logoSlug: nextLogoSlug,
                 logoPlate: nextLogoPlate
             )
             return ToolOutcome(
                 toolResultJSON: encodeJSON([
                     "ok": true,
-                    "account": target.name,
-                    "kind": target.kind.label,
-                    "balance": target.balance,
-                    "is_default": target.isDefault
+                    "account": liveTarget.name,
+                    "kind": liveTarget.kind.label,
+                    "balance": liveTarget.balance,
+                    "is_default": liveTarget.isDefault
                 ]),
                 highlightedTransactionID: nil,
                 didMutate: true,
@@ -1398,7 +1537,18 @@ final class LumaAIOrchestrator {
         }
 
         let all = fetchLiveAccounts(in: context)
-        guard let target = matchAccount(named: args.account_name, in: all) else {
+        let target: Account
+        switch matchAccount(named: args.account_name, in: all) {
+        case .matched(let found):
+            target = found
+        case .ambiguous(let candidates):
+            return ToolOutcome(
+                toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(args.account_name)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", ")). Please specify the exact account name."]),
+                highlightedTransactionID: nil,
+                didMutate: false,
+                succeeded: false
+            )
+        case .notFound, .emptyQuery:
             let names = all.map(\.name).joined(separator: ", ")
             return ToolOutcome(
                 toolResultJSON: encodeJSON(["ok": false, "error": "Account '\(args.account_name)' not found. Available accounts: \(names)."]),
@@ -1436,6 +1586,26 @@ final class LumaAIOrchestrator {
 
     // MARK: - Query & Filtering Helpers
 
+    private enum QueryFilterError: LocalizedError {
+        case invalidDate(field: String, value: String)
+        case reversedDateRange(start: String, end: String)
+        case invalidPeriod(String)
+        case ambiguousAccount(query: String, candidates: [String])
+
+        var errorDescription: String? {
+            switch self {
+            case let .invalidDate(field, value):
+                "Invalid \(field) '\(value)'. Expected a valid Gregorian YYYY-MM-DD date."
+            case let .reversedDateRange(start, end):
+                "Invalid date range: start_date_iso (\(start)) must be on or before end_date_iso (\(end))."
+            case let .invalidPeriod(value):
+                "Unknown period '\(value)'. Valid options: today, this_week, this_month, last_month, last_3_months, this_year, all_time."
+            case let .ambiguousAccount(query, candidates):
+                "Account filter '\(query)' is ambiguous. Matching accounts: \(candidates.joined(separator: ", "))."
+            }
+        }
+    }
+
     private func filterTransactions(
         in context: ModelContext,
         query: String?,
@@ -1445,39 +1615,43 @@ final class LumaAIOrchestrator {
         startDateISO: String?,
         endDateISO: String?,
         period: String?
-    ) -> [Transaction] {
-        let descriptor = FetchDescriptor<Transaction>(
-            sortBy: [SortDescriptor(\.date, order: .reverse), SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        let all = (try? context.fetch(descriptor)) ?? []
-
+    ) -> Result<[Transaction], QueryFilterError> {
         let cal = NebiusLLMService.gregorianLocalCalendar
         let now = Date.now
 
+        let trimmedStart = startDateISO?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEnd = endDateISO?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasStart = (trimmedStart?.isEmpty == false)
+        let hasEnd = (trimmedEnd?.isEmpty == false)
+
         let dateInterval: DateInterval?
-        if startDateISO != nil || endDateISO != nil {
+        if hasStart || hasEnd {
             let start: Date
-            if let s = startDateISO {
-                let parsedStart = NebiusLLMService.parseISODay(s, fallback: Date.distantPast, calendar: cal)
-                start = parsedStart == Date.distantPast ? Date.distantPast : cal.startOfDay(for: parsedStart)
+            if let s = trimmedStart, !s.isEmpty {
+                guard let parsedStart = NebiusLLMService.parseStrictISODay(s, calendar: cal) else {
+                    return .failure(.invalidDate(field: "start_date_iso", value: s))
+                }
+                start = cal.startOfDay(for: parsedStart)
             } else {
                 start = Date.distantPast
             }
 
-            let end: Date
-            if let e = endDateISO {
-                let parsedEnd = NebiusLLMService.parseISODay(e, fallback: Date.distantFuture, calendar: cal)
-                if parsedEnd == Date.distantFuture {
-                    end = Date.distantFuture
-                } else {
-                    end = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parsedEnd)) ?? parsedEnd
+            let endExclusive: Date
+            if let e = trimmedEnd, !e.isEmpty {
+                guard let parsedEnd = NebiusLLMService.parseStrictISODay(e, calendar: cal) else {
+                    return .failure(.invalidDate(field: "end_date_iso", value: e))
                 }
+                endExclusive = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parsedEnd)) ?? parsedEnd
             } else {
-                end = Date.distantFuture
+                endExclusive = Date.distantFuture
             }
-            dateInterval = start <= end ? DateInterval(start: start, end: end) : nil
+
+            guard start < endExclusive else {
+                return .failure(.reversedDateRange(start: trimmedStart ?? "", end: trimmedEnd ?? ""))
+            }
+            dateInterval = DateInterval(start: start, end: endExclusive)
         } else if let period {
-            switch period.lowercased() {
+            switch period.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "today":
                 let start = cal.startOfDay(for: now)
                 let end = cal.date(byAdding: .day, value: 1, to: start) ?? now
@@ -1495,11 +1669,32 @@ final class LumaAIOrchestrator {
             case "all_time":
                 dateInterval = nil
             default:
-                dateInterval = TransactionPeriod.thisMonth.dateInterval(reference: now, calendar: cal)
+                return .failure(.invalidPeriod(period))
             }
         } else {
             dateInterval = nil
         }
+
+        let liveAccounts = fetchLiveAccounts(in: context)
+        let filterAccount: Account?
+        let accountKeyword = accountName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let accountName, !accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch matchAccount(named: accountName, in: liveAccounts) {
+            case .matched(let found):
+                filterAccount = found
+            case .ambiguous(let candidates):
+                return .failure(.ambiguousAccount(query: accountName, candidates: candidates))
+            case .notFound, .emptyQuery:
+                filterAccount = nil
+            }
+        } else {
+            filterAccount = nil
+        }
+
+        let descriptor = FetchDescriptor<Transaction>(
+            sortBy: [SortDescriptor(\.date, order: .reverse), SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        let all = (try? context.fetch(descriptor)) ?? []
 
         let keyword = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filterCategory = category.flatMap { raw -> TransactionCategory? in
@@ -1507,11 +1702,8 @@ final class LumaAIOrchestrator {
             return trimmed.isEmpty ? nil : TransactionCategory.fromLLM(trimmed)
         }
         let filterKind = kind.flatMap { TransactionKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
-        let liveAccounts = fetchLiveAccounts(in: context)
-        let filterAccount = matchAccount(named: accountName, in: liveAccounts)
-        let accountKeyword = accountName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return all.filter { tx in
+        let matched = all.filter { tx in
             if let interval = dateInterval {
                 guard tx.date >= interval.start && tx.date < interval.end else { return false }
             }
@@ -1539,6 +1731,7 @@ final class LumaAIOrchestrator {
             }
             return true
         }
+        return .success(matched)
     }
 
     private func scheduleBackgroundLogoAttach(
@@ -1623,54 +1816,24 @@ final class LumaAIOrchestrator {
         return (try? context.fetch(descriptor)) ?? []
     }
 
-    private func matchAccount(named query: String?, in accounts: [Account]) -> Account? {
-        guard let raw = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !raw.isEmpty else {
-            return nil
-        }
-
-        if let exact = accounts.first(where: { $0.name.lowercased() == raw }) {
-            return exact
-        }
-
-        let normalizedQuery = Self.alphanumericKey(raw)
-        if !normalizedQuery.isEmpty,
-           let normalizedExact = accounts.first(where: { Self.alphanumericKey($0.name) == normalizedQuery }) {
-            return normalizedExact
-        }
-
-        // Common Pakistani bank & wallet aliases
-        let aliasGroups: [[String]] = [
-            ["hbl", "habibbank", "habibbanklimited"],
-            ["meezan", "meezanbank"],
-            ["ubl", "unitedbank", "unitedbanklimited"],
-            ["abl", "alliedbank", "alliedbanklimited"],
-            ["mcb", "muslimcommercialbank"],
-            ["scb", "standardchartered", "standardcharteredbank"],
-            ["alfalah", "bankalfalah"],
-            ["faysal", "faysalbank"],
-            ["askari", "askaribank"],
-            ["jazzcash", "jc", "jazz"],
-            ["easypaisa", "ep"],
-            ["sadapay", "sp"],
-            ["nayapay", "np"]
-        ]
-        if let matchingGroup = aliasGroups.first(where: { $0.contains(normalizedQuery) }) {
-            if let aliasMatch = accounts.first(where: { acc in
-                let accKey = Self.alphanumericKey(acc.name)
-                return matchingGroup.contains { accKey == $0 || accKey.contains($0) }
-            }) {
-                return aliasMatch
-            }
-        }
-
-        return accounts.first(where: {
-            $0.name.lowercased().contains(raw) || raw.contains($0.name.lowercased())
-        })
+    private enum AccountLookupResult {
+        case emptyQuery
+        case matched(Account)
+        case ambiguous([String])
+        case notFound
     }
 
-    private static func alphanumericKey(_ text: String) -> String {
-        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    private func matchAccount(named query: String?, in accounts: [Account]) -> AccountLookupResult {
+        switch AccountMatcher.resolve(query: query, accountNames: accounts.map(\.name)) {
+        case .emptyQuery:
+            return .emptyQuery
+        case .matched(let index):
+            return .matched(accounts[index])
+        case .ambiguous(let candidates):
+            return .ambiguous(candidates)
+        case .notFound:
+            return .notFound
+        }
     }
 
     private func currentLogoCredentials(from store: APIKeyStore) -> LogoSearchCredentials {
