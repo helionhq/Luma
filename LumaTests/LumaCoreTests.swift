@@ -329,6 +329,8 @@ struct MotionAndSafetyTests {
         let shortVsLong = ["SP", "Spending Cash"]
         #expect(AccountMatcher.resolve(query: "Spending", accountNames: shortVsLong) == .matched(index: 1))
         #expect(AccountMatcher.resolve(query: "HBL Bank", accountNames: ["HBL", "Meezan Bank"]) == .matched(index: 0))
+        #expect(AccountMatcher.resolve(query: "HBL", accountNames: ["Cash", "H.B.L Savings"]) == .matched(index: 1))
+        #expect(AccountMatcher.resolve(query: "HBL", accountNames: ["Cash", "HBL-Savings"]) == .matched(index: 1))
     }
 
     @Test func `strictly rejects malformed or impossible ISO dates`() throws {

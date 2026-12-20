@@ -898,9 +898,24 @@ nonisolated enum AccountMatcher {
     }
 
     private static func wordTokens(_ text: String) -> Set<String> {
-        let parts = text.lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+        let whitespaceWords = text.lowercased()
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
             .filter { !$0.isEmpty }
-        return Set(parts)
+        var tokens: Set<String> = []
+        for word in whitespaceWords {
+            // Preserve punctuation-separated initials within a word (e.g. "H.B.L." -> "hbl")
+            let collapsed = alphanumericKey(word)
+            if !collapsed.isEmpty {
+                tokens.insert(collapsed)
+            }
+            // Also include hyphen/slash-separated parts (e.g. "HBL-Savings" -> "hbl", "savings")
+            for sub in word.components(separatedBy: CharacterSet(charactersIn: "-_/|")) {
+                let subKey = alphanumericKey(sub)
+                if subKey.count >= 2 {
+                    tokens.insert(subKey)
+                }
+            }
+        }
+        return tokens
     }
 }
