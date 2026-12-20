@@ -325,6 +325,10 @@ struct MotionAndSafetyTests {
 
         let ambiguousAccounts = ["Meezan Bank", "HBL Bank"]
         #expect(AccountMatcher.resolve(query: "Bank", accountNames: ambiguousAccounts) == .ambiguous(candidates: ["Meezan Bank", "HBL Bank"]))
+
+        let shortVsLong = ["SP", "Spending Cash"]
+        #expect(AccountMatcher.resolve(query: "Spending", accountNames: shortVsLong) == .matched(index: 1))
+        #expect(AccountMatcher.resolve(query: "HBL Bank", accountNames: ["HBL", "Meezan Bank"]) == .matched(index: 0))
     }
 
     @Test func `strictly rejects malformed or impossible ISO dates`() throws {
